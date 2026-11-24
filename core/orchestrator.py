@@ -39,11 +39,18 @@ def _security_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, l
         bandit_text = f"UNAVAILABLE: {bandit_note}"
     else:
         bandit_text = json.dumps(raw, indent=2) if raw else "no findings"
+        highs = sum(1 for r in raw if r["severity"] in ("HIGH", "CRITICAL"))
+        print(f"[orchestrator] bandit: {len(raw)} finding(s), {highs} high")
+    print(f"[orchestrator] pip-audit: {(deps.splitlines() or [''])[0][:150]}")
     task = (f"Specification:\n{spec}\n\nChanged files (git status):\n{changed_files(ws)}\n\n"
             f"bandit results:\n{bandit_text}\n\npip-audit results:\n{deps}\n\n"
             "Triage every scanner finding, review the changed files, and report.")
     report = _run("sec", task, ws)
     verdict, info, notes = evaluate(report, raw)
+    if raw is None:  # a skipped scan must be visible in the final summary, not just mid-run
+        notes.insert(0, f"SCANNER DID NOT RUN: {bandit_note}")
+    if "skipped" in deps:
+        notes.insert(0, f"DEPENDENCY AUDIT DID NOT RUN: {deps}")
     trace.log("security", verdict=verdict, info=info, notes=notes, bandit=raw, deps=deps, report=report)
     print(f"\n[orchestrator] security verdict: {verdict}")
     return verdict, info, notes
