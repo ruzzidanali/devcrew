@@ -1,0 +1,58 @@
+# DevCrew
+
+An AI software team (developer, QA, security, ...) built from scratch in Python.
+You act as the CEO: agents do the work, you approve the merge.
+
+## Status: Phase 1 - single developer agent
+
+- [x] Agent loop (model -> tools -> results -> repeat)
+- [x] Workspace-confined file tools + shell tool
+- [x] Least-privilege enforcement per role
+- [x] JSONL traces with token counts
+- [ ] Phase 2: Docker sandbox
+- [ ] Phase 3: Role system (Lead, Dev, QA)
+- [ ] Phase 4: Real QA loop with pytest
+- [ ] Phase 5: Security agent (semgrep, bandit)
+- [ ] Phase 6: Orchestrator state machine + human approval
+- [ ] Phase 7: Trace viewer / observability
+- [ ] Phase 8: Eval benchmark
+
+## Setup
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt -r target_repo/requirements.txt
+copy .env.example .env      # Windows (use cp on Mac/Linux); then add your free key
+python -m pytest target_repo -q   # sanity check: should pass
+```
+
+## Free LLM options
+
+DevCrew talks to any OpenAI-compatible API. In `.env` choose Gemini (free tier, no card),
+Groq (free tier), or Ollama (local). Free tiers have rate limits and may log prompts,
+so never send secrets or private code. Weaker models make more tool-calling mistakes;
+that is a good thing to document in your failure analysis.
+
+## Run
+
+```bash
+python main.py "Add a /health endpoint returning {'status': 'ok'} with a test"
+```
+
+Watch the agent explore, edit, and run tests. Then inspect `traces/*.jsonl`
+and `git diff` in `target_repo/` (init a git repo there first so you can review/revert).
+
+## Safety (phase 1)
+
+- File tools cannot escape the workspace directory.
+- `run_shell` runs on your machine (60s timeout, output truncated). Use a throwaway repo
+  until phase 2 adds the Docker sandbox.
+- Each role may only call tools on its allow-list; the loop enforces it, not just the prompt.
+- Turn cap prevents runaway loops.
+
+## Design decisions
+
+- **Provider-agnostic:** OpenAI-compatible API, so the same loop runs on Gemini, Groq, Ollama or paid models.
+- **Plain loop, no framework:** the whole agent is ~80 lines, so every behaviour is inspectable.
+- **Tool errors go back to the model** as `is_error` results so it can self-correct.
+- **Trace everything:** every tool call and token count is logged from day one.

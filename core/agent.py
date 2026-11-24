@@ -1,0 +1,137 @@
+"""The agent loop: model -> tool calls -> results -> model ... until it stops asking for tools.
+
+Uses the OpenAI-compatible chat API, which Gemini, Groq, Ollama, OpenRouter and OpenAI all speak,
+so switching provider is just a change in .env (LLM_BASE_URL / LLM_API_KEY / LLM_MODEL).
+"""
+import json
+import os
+import platform
+import time
+from pathlib import Path
+
+from openai import APIConnectionError, APIStatusError, OpenAI
+
+from core.tools import TOOL_SCHEMAS, Workspace, execute_tool
+
+TRACE_DIR = Path(__file__).resolve().parent.parent / "traces"
+
+
+class Trace:
+    """Append-only JSONL log of everything the agent does. Foundation for phase 7."""
+
+    def __init__(self, role: str):
+        TRACE_DIR.mkdir(exist_ok=True)
+        self.path = TRACE_DIR / f"run-{time.strftime('%Y%m%d-%H%M%S')}-{role}.jsonl"
+
+    def log(self, event: str, **data):
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.time(), "event": event, **data}) + "\n")
+
+
+def make_client() -> OpenAI:
+    return OpenAI(
+        base_url=os.getenv("LLM_BASE_URL"),
+        api_key=os.getenv("LLM_API_KEY", "ollama"),
+        timeout=float(os.getenv("LLM_TIMEOUT", "90")),  # never hang silently
+        max_retries=0,  # we do our own retries (visible + traced) in chat_with_retry
+    )
+
+
+def to_openai_tool(schema: dict) -> dict:
+    return {"type": "function", "function": {
+        "name": schema["name"],
+        "description": schema["description"],
+        "parameters": schema["input_schema"],
+    }}
+
+
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}  # rate limits and temporary server trouble
+
+
+def chat_with_retry(client, trace, retries: int = 6, **kwargs):
+    """Free tiers rate-limit and get overloaded, so back off and retry on temporary errors.
+    Permanent errors (404 bad model, 401 bad key...) fail fast WITH the provider's message."""
+    for attempt in range(retries):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except APIStatusError as e:
+            if e.status_code not in RETRYABLE_STATUS:
+                body = e.response.text[:500]
+                trace.log("api_error", status=e.status_code, body=body)
+                raise RuntimeError(f"API error {e.status_code}: {body}") from e
+            wait = min(60, 5 * 2 ** attempt)
+            trace.log("retry", status=e.status_code, attempt=attempt + 1, wait=wait)
+            print(f"   (provider returned {e.status_code}, retrying in {wait}s...)")
+            time.sleep(wait)
+        except APIConnectionError as e:  # includes timeouts
+            wait = min(30, 5 * (attempt + 1))
+            trace.log("retry", error=type(e).__name__, attempt=attempt + 1, wait=wait)
+            print(f"   (no response / connection problem: {type(e).__name__}; retrying in {wait}s...)")
+            time.sleep(wait)
+    raise RuntimeError("Provider still failing after retries; try again later or switch model/provider.")
+
+
+def run_agent(
+    role: str,
+    system_prompt: str,
+    task: str,
+    workspace: Workspace,
+    tool_names: list[str],
+    model: str | None = None,
+    max_turns: int = 15,
+    verbose: bool = True,
+) -> str:
+    model = model or os.getenv("LLM_MODEL", "gemini-3.5-flash")
+    client = make_client()
+    tools = [to_openai_tool(TOOL_SCHEMAS[n]) for n in tool_names]
+    system = f"{system_prompt}\n\nHost OS: {platform.system()}. Use shell commands that work on that OS."
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": task}]
+    trace = Trace(role)
+    trace.log("start", role=role, model=model, task=task, tools=tool_names)
+    tokens_in = tokens_out = 0
+
+    for turn in range(1, max_turns + 1):
+        if verbose:
+            print(f"[{role}] turn {turn}: waiting for model...")
+        extra = {}
+        if os.getenv("LLM_REASONING_EFFORT"):  # optional: "low" makes thinking models much faster
+            extra["reasoning_effort"] = os.getenv("LLM_REASONING_EFFORT")
+        resp = chat_with_retry(client, trace, model=model, messages=messages,
+                               tools=tools, max_tokens=4096, **extra)
+        if resp.usage:
+            tokens_in += resp.usage.prompt_tokens or 0
+            tokens_out += resp.usage.completion_tokens or 0
+        msg = resp.choices[0].message
+        messages.append(msg.model_dump(exclude_none=True))
+
+        if msg.content and verbose:
+            print(f"[{role}] {msg.content}\n")
+
+        if not msg.tool_calls:
+            final = msg.content or ""
+            trace.log("end", turns=turn, tokens_in=tokens_in, tokens_out=tokens_out, final=final)
+            if verbose:
+                print(f"-- done in {turn} turns | tokens in/out: {tokens_in}/{tokens_out} | trace: {trace.path.name}")
+            return final
+
+        for tc in msg.tool_calls:
+            name = tc.function.name
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = None
+            if args is None:
+                output, is_error = "Invalid JSON arguments", True
+            elif name not in tool_names:  # enforce least privilege, not just hide the schema
+                output, is_error = f"Tool not permitted for role '{role}': {name}", True
+            else:
+                output, is_error = execute_tool(workspace, name, args)
+            if verbose:
+                print(f"[{role}] -> {name}({json.dumps(args)[:120]})")
+            trace.log("tool_call", turn=turn, name=name, input=args,
+                      output=output[:2000], is_error=is_error)
+            messages.append({"role": "tool", "tool_call_id": tc.id,
+                             "content": ("ERROR: " + output) if is_error else output})
+
+    trace.log("end", turns=max_turns, reason="max_turns", tokens_in=tokens_in, tokens_out=tokens_out)
+    return f"[stopped: hit max_turns={max_turns}]"
