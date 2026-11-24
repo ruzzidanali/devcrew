@@ -1,16 +1,19 @@
-"""The 'company': Lead writes a spec, Dev implements, QA tests. Loop until tests pass or we give up.
+"""The 'company': Lead writes a spec, Dev implements, QA tests, Security reviews.
+Loop until every gate passes or we give up and escalate to the human.
 
 Key design choices:
-- The verdict comes from a real pytest run done by the orchestrator, NOT from what any agent claims.
-- Agents talk through artifacts (spec, summaries, test output), each with a fresh context.
-- Progress is checkpointed to traces/last_run.json, so if the provider fails (rate limits, outages)
-  you can continue with `--resume` instead of paying for the finished steps again.
+- Verdicts come from real tools (pytest, bandit, pip-audit), NOT from what an agent claims.
+- Agents talk through artifacts (spec, summaries, test output, scanner output), each with a fresh context.
+- Security FAILS CLOSED: an unusable or incomplete security review escalates to the human.
+- Progress is checkpointed to traces/last_run.json, so after a provider failure `--resume`
+  continues instead of paying for the finished steps again.
 """
 import json
 import subprocess
 
 from core.agent import TRACE_DIR, Trace, run_agent
 from core.roles import load_role
+from core.security import changed_files, evaluate, run_bandit, run_pip_audit
 from core.tools import Workspace
 
 STATE_FILE = TRACE_DIR / "last_run.json"
@@ -27,7 +30,27 @@ def _save(state: dict):
     STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3, resume: bool = False) -> bool:
+def _security_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, list[str]]:
+    """Run scanners, let the security agent triage, then judge. Returns (verdict, info, notes)."""
+    raw, bandit_note = run_bandit(ws)
+    deps = run_pip_audit(ws)
+    if raw is None:
+        print(f"[orchestrator] WARNING: {bandit_note}")
+        bandit_text = f"UNAVAILABLE: {bandit_note}"
+    else:
+        bandit_text = json.dumps(raw, indent=2) if raw else "no findings"
+    task = (f"Specification:\n{spec}\n\nChanged files (git status):\n{changed_files(ws)}\n\n"
+            f"bandit results:\n{bandit_text}\n\npip-audit results:\n{deps}\n\n"
+            "Triage every scanner finding, review the changed files, and report.")
+    report = _run("sec", task, ws)
+    verdict, info, notes = evaluate(report, raw)
+    trace.log("security", verdict=verdict, info=info, notes=notes, bandit=raw, deps=deps, report=report)
+    print(f"\n[orchestrator] security verdict: {verdict}")
+    return verdict, info, notes
+
+
+def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3,
+             resume: bool = False, security: bool = True) -> bool:
     trace = Trace("crew")
     state = {"request": request, "spec": None, "round": 1, "dev_summary": None, "feedback": ""}
     if resume:
@@ -37,7 +60,7 @@ def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3, resume: bo
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         print(f"Resuming: round {state['round']}, "
               f"{'QA' if state['dev_summary'] else 'Dev'} is next. Request: {state['request']}")
-    trace.log("start", request=state["request"], max_rounds=max_rounds, resumed=resume)
+    trace.log("start", request=state["request"], max_rounds=max_rounds, resumed=resume, security=security)
 
     try:
         if not state["spec"]:
@@ -51,7 +74,8 @@ def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3, resume: bo
             if not state["dev_summary"]:
                 dev_task = f"Specification:\n{spec}\n"
                 if state["feedback"]:
-                    dev_task += f"\nQA feedback from the previous round. Fix the source code:\n{state['feedback']}\n"
+                    dev_task += ("\nFeedback from the previous round (QA or security). "
+                                 f"Fix the source code:\n{state['feedback']}\n")
                 state["dev_summary"] = _run("dev", dev_task, ws)
                 _save(state)
 
@@ -62,23 +86,46 @@ def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3, resume: bo
             code, output = ws.pytest()  # ground truth
             trace.log("round", round=rnd, pytest_exit=code, dev=state["dev_summary"], qa=qa_report, output=output)
             print(f"\n[orchestrator] pytest exit code: {code}")
-            if code == 0:
-                print("\nALL TESTS PASS. Ready for human review.")
-                _show_changes(ws)
-                trace.log("end", result="pass", rounds=rnd)
-                STATE_FILE.unlink(missing_ok=True)
-                return True
-            state["feedback"] = f"QA report:\n{qa_report}\n\nActual pytest output:\n{output}"
-            state["dev_summary"] = None
-            _save(state)
+            if code != 0:
+                state["feedback"] = f"QA report:\n{qa_report}\n\nActual pytest output:\n{output}"
+                state["dev_summary"] = None
+                _save(state)
+                continue
+
+            notes: list[str] = []
+            if security:
+                verdict, info, notes = _security_stage(spec, ws, trace)
+                if verdict == "inconclusive":
+                    print(f"\nESCALATING TO HUMAN: security review inconclusive. {info}")
+                    trace.log("end", result="security_inconclusive", rounds=rnd, info=info)
+                    _show_changes(ws)
+                    return False
+                if verdict == "fix":
+                    state["feedback"] = info
+                    state["dev_summary"] = None
+                    _save(state)
+                    continue
+
+            print("\nALL CHECKS PASS. Ready for human review.")
+            if notes:
+                print("\nSecurity notes for you to double-check:")
+                for n in notes:
+                    print("  - " + n)
+            _show_changes(ws)
+            trace.log("end", result="pass", rounds=rnd, notes=notes)
+            STATE_FILE.unlink(missing_ok=True)
+            return True
     except RuntimeError as e:  # provider trouble: keep progress, tell the human how to continue
         trace.log("end", result="provider_error", error=str(e))
         print(f"\nSTOPPED: {e}")
-        print("Progress is saved. Continue later with:  python main.py --resume")
+        if state["spec"]:
+            print("Progress is saved. Continue later with:  python main.py --resume")
+        else:
+            print("No step had finished yet, so just run the same command again.")
         _show_changes(ws)
         return False
 
-    print("\nESCALATING TO HUMAN: tests still failing after max rounds.")
+    print("\nESCALATING TO HUMAN: checks still failing after max rounds.")
     print(state["feedback"][-1500:])
     _show_changes(ws)
     trace.log("end", result="escalated", rounds=max_rounds)

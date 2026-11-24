@@ -3,7 +3,7 @@
 An AI software team (developer, QA, security, ...) built from scratch in Python.
 You act as the CEO: agents do the work, you approve the merge.
 
-## Status: Phase 3 - Lead / Developer / QA crew
+## Status: Phase 5 - Lead / Developer / QA / Security crew
 
 - [x] Agent loop (model -> tools -> results -> repeat)
 - [x] Workspace-confined file tools + shell tool
@@ -12,7 +12,7 @@ You act as the CEO: agents do the work, you approve the merge.
 - [ ] Phase 2: Docker sandbox
 - [x] Phase 3: Role system (Lead, Dev, QA) defined in `agents/*.md`
 - [x] Phase 4 (basic): QA loop grounded in a real pytest run, capped at N rounds
-- [ ] Phase 5: Security agent (semgrep, bandit)
+- [x] Phase 5: Security agent (bandit + pip-audit evidence, agent triage, fail-closed verdict)
 - [ ] Phase 6: Orchestrator state machine + human approval
 - [ ] Phase 7: Trace viewer / observability
 - [ ] Phase 8: Eval benchmark
@@ -37,7 +37,9 @@ that is a good thing to document in your failure analysis.
 
 ```bash
 python main.py "Add a /health endpoint returning {'status': 'ok'}"          # full crew
-python main.py "Add a /health endpoint ..." --solo                          # single agent
+python main.py "Add a /health endpoint ..." --solo
+python main.py --resume                       # continue after a provider failure
+python main.py "..." --skip-security           # save model calls                          # single agent
 ```
 
 Watch the agent explore, edit, and run tests. Then inspect `traces/*.jsonl`
@@ -56,6 +58,7 @@ and `git diff` in `target_repo/` (init a git repo there first so you can review/
 - **Least privilege by tool:** Lead is read-only, Dev can write source but not `tests/`, QA can write `tests/` but not source.
 - **Ground-truth verdicts:** the orchestrator runs pytest itself; agent claims are never trusted.
 - **Artifacts, not chat:** spec, summaries and test output are passed between agents, each with a fresh context.
+- **Security fails closed:** scanners produce evidence, the security agent triages it, and the orchestrator blocks on confirmed HIGH findings or escalates if the review is unparseable or skips a scanner HIGH.
 - **Capped loop + human gate:** at most N dev/QA rounds, then escalation; nothing is committed automatically.
 
 - **Provider-agnostic:** OpenAI-compatible API, so the same loop runs on Gemini, Groq, Ollama or paid models.
