@@ -3,15 +3,15 @@
 An AI software team (developer, QA, security, ...) built from scratch in Python.
 You act as the CEO: agents do the work, you approve the merge.
 
-## Status: Phase 1 - single developer agent
+## Status: Phase 3 - Lead / Developer / QA crew
 
 - [x] Agent loop (model -> tools -> results -> repeat)
 - [x] Workspace-confined file tools + shell tool
 - [x] Least-privilege enforcement per role
 - [x] JSONL traces with token counts
 - [ ] Phase 2: Docker sandbox
-- [ ] Phase 3: Role system (Lead, Dev, QA)
-- [ ] Phase 4: Real QA loop with pytest
+- [x] Phase 3: Role system (Lead, Dev, QA) defined in `agents/*.md`
+- [x] Phase 4 (basic): QA loop grounded in a real pytest run, capped at N rounds
 - [ ] Phase 5: Security agent (semgrep, bandit)
 - [ ] Phase 6: Orchestrator state machine + human approval
 - [ ] Phase 7: Trace viewer / observability
@@ -36,7 +36,8 @@ that is a good thing to document in your failure analysis.
 ## Run
 
 ```bash
-python main.py "Add a /health endpoint returning {'status': 'ok'} with a test"
+python main.py "Add a /health endpoint returning {'status': 'ok'}"          # full crew
+python main.py "Add a /health endpoint ..." --solo                          # single agent
 ```
 
 Watch the agent explore, edit, and run tests. Then inspect `traces/*.jsonl`
@@ -51,6 +52,11 @@ and `git diff` in `target_repo/` (init a git repo there first so you can review/
 - Turn cap prevents runaway loops.
 
 ## Design decisions
+
+- **Least privilege by tool:** Lead is read-only, Dev can write source but not `tests/`, QA can write `tests/` but not source.
+- **Ground-truth verdicts:** the orchestrator runs pytest itself; agent claims are never trusted.
+- **Artifacts, not chat:** spec, summaries and test output are passed between agents, each with a fresh context.
+- **Capped loop + human gate:** at most N dev/QA rounds, then escalation; nothing is committed automatically.
 
 - **Provider-agnostic:** OpenAI-compatible API, so the same loop runs on Gemini, Groq, Ollama or paid models.
 - **Plain loop, no framework:** the whole agent is ~80 lines, so every behaviour is inspectable.

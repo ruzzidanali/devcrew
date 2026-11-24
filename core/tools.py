@@ -3,7 +3,9 @@
 NOTE (phase 1): run_shell executes on your real machine inside the workspace dir.
 Phase 2 moves it into a Docker sandbox. Until then, only point DevCrew at throwaway repos.
 """
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 MAX_OUTPUT_CHARS = 8000
@@ -44,11 +46,49 @@ class Workspace:
         text = p.read_text(encoding="utf-8", errors="replace")
         return _truncate(text)
 
+    def _is_test_path(self, p: Path) -> bool:
+        rel = p.relative_to(self.root)
+        return bool(rel.parts) and rel.parts[0] == "tests"
+
     def write_file(self, path: str, content: str) -> str:
+        """Source files only. Tests belong to QA (write_test): developers can't weaken the tests."""
         p = self.resolve(path)
+        if self._is_test_path(p):
+            raise PermissionError("write_file cannot modify tests/. Use write_test if you are allowed to.")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         return f"Wrote {len(content)} chars to {path}"
+
+    def write_test(self, path: str, content: str) -> str:
+        """Test files only: path must be inside tests/."""
+        p = self.resolve(path)
+        if not self._is_test_path(p):
+            raise PermissionError("write_test can only write inside tests/")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return f"Wrote {len(content)} chars to {path}"
+
+    def clear_bytecode(self):
+        """Agents rewrite files fast; same-size edits within one second can leave stale .pyc caches."""
+        for d in self.root.rglob("__pycache__"):
+            if ".venv" not in d.parts:
+                shutil.rmtree(d, ignore_errors=True)
+
+    def pytest(self) -> tuple[int, str]:
+        """Run the test suite. Used by run_tests AND by the orchestrator as ground truth."""
+        self.clear_bytecode()
+        try:
+            r = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "--tb=short"], cwd=self.root,
+                capture_output=True, text=True, timeout=SHELL_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return 124, f"pytest timed out after {SHELL_TIMEOUT_SECONDS}s"
+        return r.returncode, _truncate(r.stdout + r.stderr)
+
+    def run_tests(self) -> str:
+        code, out = self.pytest()
+        return f"exit_code: {code}\n{out}"
 
     def run_shell(self, command: str) -> str:
         try:
@@ -89,12 +129,26 @@ TOOL_SCHEMAS = {
     },
     "write_file": {
         "name": "write_file",
-        "description": "Create or overwrite a file in the workspace with the given full content.",
+        "description": "Create or overwrite a SOURCE file with the given full content. Cannot write inside tests/ (use write_test).",
         "input_schema": {
             "type": "object",
             "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
             "required": ["path", "content"],
         },
+    },
+    "write_test": {
+        "name": "write_test",
+        "description": "Create or overwrite a test file. The path must be inside tests/ (e.g. tests/test_health.py).",
+        "input_schema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+            "required": ["path", "content"],
+        },
+    },
+    "run_tests": {
+        "name": "run_tests",
+        "description": "Run the project's pytest suite and return the exit code and output.",
+        "input_schema": {"type": "object", "properties": {}},
     },
     "run_shell": {
         "name": "run_shell",
