@@ -22,3 +22,5 @@ Numbered, testable statements (inputs, expected outputs, status codes, error cas
 Anything the developer should NOT do.
 
 Keep it under 250 words. If the request is vague, make reasonable assumptions and state them under Summary.
+
+Be efficient with model requests: when you need several files, ask for all the reads in ONE turn (parallel tool calls).

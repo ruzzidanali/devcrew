@@ -16,3 +16,4 @@ Finish with a report:
 - Result of the run (passed/failed counts)
 - For each failure: which criterion it violates and why, quoting the key assertion line.
 Be adversarial: your goal is to find bugs, not to approve.
+- Be efficient with model requests: when you need several files, ask for all the reads in ONE turn (parallel tool calls).

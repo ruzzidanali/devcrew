@@ -6,6 +6,7 @@ so switching provider is just a change in .env (LLM_BASE_URL / LLM_API_KEY / LLM
 import json
 import os
 import platform
+import re
 import time
 from pathlib import Path
 
@@ -46,22 +47,55 @@ def to_openai_tool(schema: dict) -> dict:
 
 
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}  # rate limits and temporary server trouble
+_last_call = 0.0
+
+
+def _throttle():
+    """Optional pacing (LLM_MIN_INTERVAL seconds between calls) to stay under free-tier per-minute limits."""
+    global _last_call
+    gap = float(os.getenv("LLM_MIN_INTERVAL", "0"))
+    wait = _last_call + gap - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    _last_call = time.time()
+
+
+def _retry_delay(e) -> float | None:
+    """Providers often say how long to wait (Retry-After header or retryDelay in the body)."""
+    h = (getattr(e.response, "headers", None) or {}).get("retry-after")
+    try:
+        if h:
+            return float(h)
+    except ValueError:
+        pass
+    m = re.search(r'retryDelay"?\s*:\s*"?(\d+(?:\.\d+)?)s', e.response.text)
+    return float(m.group(1)) if m else None
 
 
 def chat_with_retry(client, trace, retries: int = 6, **kwargs):
-    """Free tiers rate-limit and get overloaded, so back off and retry on temporary errors.
-    Permanent errors (404 bad model, 401 bad key...) fail fast WITH the provider's message."""
+    """Retry temporary errors (waiting as long as the provider asks). Fail fast on permanent ones,
+    including an exhausted DAILY quota, because waiting a few minutes cannot fix that."""
     for attempt in range(retries):
+        _throttle()
         try:
             return client.chat.completions.create(**kwargs)
         except APIStatusError as e:
+            body = " ".join(e.response.text.split())
             if e.status_code not in RETRYABLE_STATUS:
-                body = e.response.text[:500]
-                trace.log("api_error", status=e.status_code, body=body)
-                raise RuntimeError(f"API error {e.status_code}: {body}") from e
-            wait = min(60, 5 * 2 ** attempt)
-            trace.log("retry", status=e.status_code, attempt=attempt + 1, wait=wait)
-            print(f"   (provider returned {e.status_code}, retrying in {wait}s...)")
+                trace.log("api_error", status=e.status_code, body=body[:500])
+                raise RuntimeError(f"API error {e.status_code}: {body[:500]}") from e
+            if e.status_code == 429 and re.search(r"per ?day", body, re.I):
+                trace.log("quota_daily", model=kwargs.get("model"), body=body[:500])
+                raise RuntimeError(
+                    f"Daily free-tier quota used up for model '{kwargs.get('model')}'. Wait for the daily reset, "
+                    "switch LLM_MODEL (each model has its own quota), or switch provider in .env."
+                ) from e
+            hinted = _retry_delay(e)
+            wait = min(90, hinted + 1) if hinted else min(60, 5 * 2 ** attempt)
+            trace.log("retry", status=e.status_code, attempt=attempt + 1, wait=wait, body=body[:300])
+            if attempt == 0:
+                print(f"   (provider returned {e.status_code}: {body[:180]})")
+            print(f"   (retrying in {wait:.0f}s...)")
             time.sleep(wait)
         except APIConnectionError as e:  # includes timeouts
             wait = min(30, 5 * (attempt + 1))
