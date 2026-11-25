@@ -126,6 +126,27 @@ def run_stage(name: str, ws: Workspace) -> dict:
     return result
 
 
+def validate_proof(case: dict, target: Path, vuln_root: Path) -> bool | None:
+    """Differential check: re-run the red team's exploit tests against the FIXED code.
+    True  = they pass there (they discriminate vulnerable from fixed: a valid proof)
+    False = they fail on fixed code too (an invalid proof: they would fail on any correct implementation)
+    None  = not applicable or could not be checked."""
+    if "fixed_patches" not in case:
+        return None
+    tmp = None
+    try:
+        tmp, fixed = prepare_workspace({"patches": case["fixed_patches"]}, target)
+        shutil.copytree(vuln_root / "tests" / "security", fixed / "tests" / "security", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        code, _ = Workspace(fixed).pytest("tests/security")
+        return code == 0
+    except Exception:
+        return None
+    finally:
+        if tmp:
+            _rm(tmp)
+
+
 # ---------- reporting ----------
 def _load(path: Path) -> list[dict]:
     if not path.exists():
@@ -151,51 +172,60 @@ def summarize(records: list[dict], stages: list[str], run_id: str) -> str:
     lines = [f"# Benchmark run `{run_id}`", "",
              f"Model: `{os.getenv('LLM_MODEL', '?')}` | stages: {', '.join(stages)} | "
              f"repeats per case: {max((len(v) for v in by_case.values()), default=0)}", "",
-             "Cells: planted bugs show `caught/runs` (red team adds how many were *proven* by a failing test); "
-             "clean controls show `false alarms/runs`. `[n escalated]` means the stage refused to pass and handed the case "
-             "to a human: it is NOT counted as caught. Errored runs are excluded from the counts.", "",
+             "Cells: planted bugs show `caught/runs`; the red team also shows how many catches were *proven* by a "
+             "failing exploit test and how many proofs were *validated* (the same tests pass on the fixed code; "
+             "`invalid` = they fail there too, so they prove nothing). Clean controls show `false alarms/runs`. "
+             "`[n escalated]` means the stage refused to pass and handed the case to a human: it is NOT counted as "
+             "caught. Errored runs are excluded from the counts.", "",
              "| Case | Split | Class | " + " | ".join(names[s] for s in stages) + " | Avg calls | Avg tokens in/out | Avg sec |",
              "|---|---|---|" + "---|" * len(stages) + "---|---|---|"]
-    totals: dict[tuple[str, str], list[int]] = {}  # (split, stage) -> [hits, runs, proven, escalated]
+    totals: dict[tuple[str, str], dict[str, int]] = {}
     for cid in sorted(by_case, key=lambda c: order.get(c, 99)):
         recs = by_case[cid]
         meta = next(c for c in CASES if c["id"] == cid)
         cells = []
         for s in stages:
             valid = [r["stages"][s] for r in recs if s in r["stages"] and r["stages"][s]["outcome"] != "error"]
-            hit = sum(1 for v in valid if v["outcome"] in DETECTED)
-            proven = sum(1 for v in valid if v["outcome"] == "proven")
-            esc = sum(1 for v in valid if v["outcome"] == "escalated")
-            cell = f"{hit}/{len(valid)}" if valid else "n/a"
+            c = {"hits": sum(1 for v in valid if v["outcome"] in DETECTED), "runs": len(valid),
+                 "proven": sum(1 for v in valid if v["outcome"] == "proven"),
+                 "esc": sum(1 for v in valid if v["outcome"] == "escalated"),
+                 "valid": sum(1 for v in valid if v.get("validated") is True),
+                 "invalid": sum(1 for v in valid if v.get("validated") is False)}
+            cell = f"{c['hits']}/{c['runs']}" if valid else "n/a"
             if s == "red" and meta["split"] != "control" and valid:
-                cell += f" (proven {proven})"
-            if esc:
-                cell += f" [{esc} escalated]"
+                cell += f" (proven {c['proven']}, validated {c['valid']}"
+                cell += f", invalid {c['invalid']})" if c["invalid"] else ")"
+            if c["esc"]:
+                cell += f" [{c['esc']} escalated]"
             cells.append(cell)
-            t = totals.setdefault((meta["split"], s), [0, 0, 0, 0])
-            t[0] += hit; t[1] += len(valid); t[2] += proven; t[3] += esc
-        costs = [sum(st["cost"][k] for st in r["stages"].values()) for r in recs for k in ("calls",)]
-        tin = [sum(st["cost"]["tokens_in"] for st in r["stages"].values()) for r in recs]
-        tout = [sum(st["cost"]["tokens_out"] for st in r["stages"].values()) for r in recs]
-        secs = [sum(st["cost"]["seconds"] for st in r["stages"].values()) for r in recs]
+            t = totals.setdefault((meta["split"], s), {k: 0 for k in c})
+            for k in c:
+                t[k] += c[k]
         n = max(len(recs), 1)
+        calls = sum(st["cost"]["calls"] for r in recs for st in r["stages"].values()) / n
+        tin = sum(st["cost"]["tokens_in"] for r in recs for st in r["stages"].values()) / n
+        tout = sum(st["cost"]["tokens_out"] for r in recs for st in r["stages"].values()) / n
+        secs = sum(st["cost"]["seconds"] for r in recs for st in r["stages"].values()) / n
         lines.append(f"| {cid} | {meta['split']} | {meta['bug_class']} | " + " | ".join(cells) +
-                     f" | {sum(costs) / n:.0f} | {sum(tin) / n:,.0f} / {sum(tout) / n:,.0f} | {sum(secs) / n:.0f} |")
+                     f" | {calls:.0f} | {tin:,.0f} / {tout:,.0f} | {secs:.0f} |")
     lines += ["", "## Summary", ""]
     for split, label in (("dev", "Dev split (used while tuning prompts: contaminated)"),
                          ("heldout", "Held-out split (the honest numbers)"),
                          ("control", "Clean controls (false alarms; lower is better)")):
         parts = []
         for s in stages:
-            hit, runs, proven, esc = totals.get((split, s), [0, 0, 0, 0])
-            if runs:
-                extra = f", {proven} proven" if s == "red" and split != "control" else ""
-                extra += f", {esc} escalated to a human" if esc else ""
-                parts.append(f"{names[s]} {hit}/{runs}{extra}")
+            t = totals.get((split, s))
+            if t and t["runs"]:
+                extra = ""
+                if s == "red" and split != "control":
+                    extra = f", {t['proven']} proven, {t['valid']} validated" + (f", {t['invalid']} INVALID" if t["invalid"] else "")
+                extra += f", {t['esc']} escalated to a human" if t["esc"] else ""
+                parts.append(f"{names[s]} {t['hits']}/{t['runs']}{extra}")
         if parts:
             lines.append(f"- **{label}:** " + " | ".join(parts))
-    lines += ["", "Caveats: small samples, one model, one target app. Treat differences of one or two runs as noise; "
-              "use `--repeats` before drawing conclusions."]
+    lines += ["", "Caveats: repeats measure run-to-run reliability on the same bug, not generalization: the independent "
+              "units are the bug classes (cases), and there are few of them. One model, one small target app. Treat "
+              "differences of one or two runs as noise."]
     return "\n".join(lines)
 
 
@@ -251,6 +281,9 @@ def main(argv=None):
                 if "quota" in rec["stages"][s].get("note", "").lower():
                     abort = True
                     break
+            red = rec["stages"].get("red")
+            if red and red["outcome"] == "proven":
+                red["validated"] = validate_proof(case, target, ws_path)
         except ValueError as e:  # a planted patch no longer matches target_repo
             print(f"SKIPPED {case['id']}: {e}")
             continue

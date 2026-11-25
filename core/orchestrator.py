@@ -96,7 +96,7 @@ def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, li
         print(f"[orchestrator] red-team test quality: {q}")
     trace.log("redteam_quality", notes=quality)
     findings = parse_findings(report)
-    if code in (2, 3, 4):
+    if code in (2, 3, 4, 6):
         return "inconclusive", f"The red-team tests could not run (pytest exit {code}):\n{out[-800:]}", []
     if code == 1:  # failing exploit tests = proven vulnerabilities
         return "fix", ("Red-team exploit tests FAIL, which means real vulnerabilities. "

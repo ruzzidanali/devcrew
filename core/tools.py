@@ -3,10 +3,20 @@
 NOTE (phase 1): run_shell executes on your real machine inside the workspace dir.
 Phase 2 moves it into a Docker sandbox. Until then, only point DevCrew at throwaway repos.
 """
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+# Exploit tests run on the human's REAL machine. This denylist is a stopgap, not a sandbox:
+# the real control is running them in a container (see README, Docker phase).
+UNSAFE_PAYLOAD = re.compile(
+    r"\b(?:calc|notepad|mspaint|explorer|powershell|pwsh|wscript|cscript|mshta|regsvr32|certutil|bitsadmin|"
+    r"taskkill|shutdown|rmdir|curl|wget)(?:\.exe)?\b|\bdel\s+/|\brm\s+-|\bformat\s+[a-z]:|\bnet\s+user\b|"
+    r"\breg\s+(?:add|delete)\b|\bsudo\b|\bchmod\b",
+    re.IGNORECASE,
+)
 
 MAX_OUTPUT_CHARS = 8000
 SHELL_TIMEOUT_SECONDS = 60
@@ -89,6 +99,16 @@ class Workspace:
         code, out = self.pytest("tests/security")
         return f"exit_code: {code}\n{out}"
 
+    def unsafe_payload_violations(self) -> list[str]:
+        d = self.root / "tests" / "security"
+        out = []
+        if d.is_dir():
+            for f in sorted(d.glob("*.py")):
+                m = UNSAFE_PAYLOAD.search(f.read_text(encoding="utf-8", errors="replace"))
+                if m:
+                    out.append(f"{f.name}: {m.group(0)!r}")
+        return out[:5]
+
     def clear_bytecode(self):
         """Agents rewrite files fast; same-size edits within one second can leave stale .pyc caches."""
         for d in self.root.rglob("__pycache__"):
@@ -100,6 +120,17 @@ class Workspace:
         Returns pytest's exit code: 0 pass, 1 failures, 5 nothing collected (also returned for a missing folder)."""
         self.clear_bytecode()
         cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-rs"]
+        warn = ""
+        if target is None or target.replace("\\", "/").startswith("tests/security"):
+            bad = self.unsafe_payload_violations()
+            if bad:
+                warn = ("REFUSED to run exploit tests with dangerous payloads (they would execute on the host): "
+                        + "; ".join(bad) + ". Use only harmless payloads: echo a unique CANARY string or "
+                        "compute arithmetic. Never launch programs, touch files or use the network.")
+                if target:  # security tests requested directly: do not run them at all
+                    return 6, warn
+                cmd.append("--ignore=tests/security")  # full suite: run everything except the dangerous tests
+                warn += "\n"
         if target:
             if not self.resolve(target).exists():
                 return 5, f"no tests found: {target} does not exist"
@@ -111,7 +142,7 @@ class Workspace:
             )
         except subprocess.TimeoutExpired:
             return 124, f"pytest timed out after {SHELL_TIMEOUT_SECONDS}s"
-        return r.returncode, _truncate_ends(r.stdout + r.stderr)
+        return r.returncode, warn + _truncate_ends(r.stdout + r.stderr)
 
     def run_tests(self) -> str:
         code, out = self.pytest()

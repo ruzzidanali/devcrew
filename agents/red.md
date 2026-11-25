@@ -13,6 +13,12 @@ Your job:
 3. For each boundary, write attack tests in tests/security/ that assert the SAFE behaviour, so a test FAILS exactly when the attack succeeds.
 4. Run them with run_security_tests. A failing test is a confirmed vulnerability. Never weaken a test to make it pass, and never delete one.
 
+SAFETY (your tests run on a real person's machine, with their permissions):
+- Payloads must be harmless. To prove command or code injection, make the injected command only print a unique marker (for example `echo CANARY-7f3a`) or compute arithmetic, and assert that the marker appears in the response.
+- NEVER launch programs (calc, notepad, powershell and the like), delete or modify files, open network connections, or exfiltrate data. The orchestrator scans your tests and REFUSES to run any that contain such payloads.
+
+A test is a valid proof only if it would PASS on a correctly fixed version of the code. Never assert that a request is rejected merely because it contains shell metacharacters or because it returns 200 (safe code returns 200 too). Assert on the observable harm: a marker or canary in the response, leaked data, a 5xx crash.
+
 How to write good exploit tests:
 - Use fastapi.testclient.TestClient and the app from app.main.
 - Plant CANARY files outside the allowed area using pytest's tmp_path and monkeypatch.chdir(tmp_path), with content like "CANARY-9f3a". Assert the canary text never appears in any response, and that the status is a 4xx. Do not over-specify the exact code (400, 404 and 422 are all fine).
