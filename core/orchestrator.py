@@ -14,7 +14,7 @@ import subprocess
 
 from core.agent import TRACE_DIR, Trace, run_agent
 from core.roles import load_role
-from core.security import changed_files, evaluate, run_bandit, run_pip_audit
+from core.security import BLOCKING, changed_files, evaluate, fmt_finding, parse_findings, run_bandit, run_pip_audit
 from core.tools import Workspace
 
 STATE_FILE = TRACE_DIR / "last_run.json"
@@ -82,15 +82,28 @@ def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, li
     thin = " THIN COVERAGE: fewer than %d attack cases, consider rerunning." % MIN_ATTACK_CASES if cases < MIN_ATTACK_CASES else ""
     print(f"\n[orchestrator] red-team exploit tests exit code: {code} | attack cases run: {cases}")
     trace.log("redteam_coverage", cases=cases)
-    if code == 0:
-        return "pass", "", [f"RED TEAM: every exploit test was defended ({summary}).{thin}"]
-    if code == 5:
-        return "pass", "", ["RED TEAM wrote no exploit tests: check that this is plausible for this change"]
+    findings = parse_findings(report)
     if code in (2, 3, 4):
         return "inconclusive", f"The red-team tests could not run (pytest exit {code}):\n{out[-800:]}", []
-    return "fix", ("Red-team exploit tests FAIL, which means real vulnerabilities. "
-                   "Fix the SOURCE so they pass. Do not touch tests.\n\n"
-                   f"Red-team report:\n{report}\n\nActual pytest output:\n{out}"), []
+    if code == 1:  # failing exploit tests = proven vulnerabilities
+        return "fix", ("Red-team exploit tests FAIL, which means real vulnerabilities. "
+                       "Fix the SOURCE so they pass. Do not touch tests.\n\n"
+                       f"Red-team report:\n{report}\n\nActual pytest output:\n{out}"), []
+    # code is 0 (all exploit tests defended) or 5 (none written). Tests alone must not hide the agent's findings.
+    if findings is None:
+        return "inconclusive", "The red-team report had no parseable findings block, so a green test run cannot be trusted.", []
+    unproven = [f for f in findings if str(f.get("severity", "")).upper() in BLOCKING]
+    if unproven:
+        return "fix", ("The red team reports high-severity issue(s) it could NOT prove with a failing test. "
+                       "Treat them as real unless you can show they are not, and fix the SOURCE:\n"
+                       + "\n".join(fmt_finding(f) for f in unproven)
+                       + f"\n\nRed-team report:\n{report}"), []
+    notes = [f"ADVISORY (red team) {fmt_finding(f)}" for f in findings]
+    if code == 5:
+        notes.insert(0, "RED TEAM wrote no exploit tests: check that this is plausible for this change")
+    else:
+        notes.insert(0, f"RED TEAM: every exploit test was defended ({summary}).{thin}")
+    return "pass", "", notes
 
 
 def run_redteam_only(ws: Workspace) -> bool:

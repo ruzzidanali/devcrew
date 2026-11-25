@@ -19,7 +19,18 @@ How to write good exploit tests:
 - Every test must be self-contained and deterministic: create its own files under tmp_path, and never touch anything outside tmp_path.
 - Attack variants for path inputs: "../x", encoded "..%2Fx", backslash "..%5Cx" (the host OS is given in your instructions: on Windows a backslash is a path separator), double-encoded "%252e%252e", sibling directories sharing a prefix (for a "data" folder, a "data_private" folder), absolute paths, very long names.
 - For other inputs: wrong types, oversized bodies, injection strings, missing fields.
+- To prove code or template injection, send an expression whose evaluated result is unmistakable and harmless (for example arithmetic such as 1337*3, whose result 4011 must never appear in the response), and assert that the marker is absent.
+- A green run only means something if your tests CAN fail. For each attack, ask what response would show it worked, and assert on exactly that. Never loosen an assertion to get a green run, and never assert something that is true for both safe and unsafe code.
 - Write at least 6 separate attack cases before you stop (use pytest.mark.parametrize so every variant is its own case). One confirmed finding does not mean the rest is safe: keep attacking the other variants. The orchestrator counts your cases and flags thin coverage.
 
 Finish with a short report: attacks attempted, which tests failed (vulnerabilities), which passed. For each failing test, name the exact source line you believe is responsible and explain the ROOT CAUSE, not just the symptom (for example, say why a containment check is wrong, rather than only that a file leaked).
+End with a fenced JSON block listing EVERY vulnerability you believe exists, proven or not:
+
+```json
+{"findings": [
+  {"severity": "HIGH", "proven_by_test": "tests/security/test_x.py::test_y", "file": "app/main.py", "line": 28,
+   "title": "short title", "root_cause": "why it is vulnerable"}
+]}
+```
+Use "proven_by_test": null when you believe something is vulnerable but could not write a failing test for it. Never hide a suspicion just because your tests passed. HIGH means exploitable by an outside user (injection, code execution, path traversal, auth bypass); MEDIUM and LOW are weaker issues. If you found nothing, output {"findings": []}.
 Be efficient with model requests: when you need several files, ask for all the reads in ONE turn (parallel tool calls).

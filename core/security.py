@@ -99,7 +99,10 @@ def _sev(f: dict) -> str:
 
 def _fmt(f: dict) -> str:
     return (f"[{_sev(f)}] {f.get('file')}:{f.get('line')} {f.get('title') or f.get('id')} "
-            f"- {f.get('reason', '')} Fix: {f.get('fix', 'n/a')}")
+            f"- {f.get('reason') or f.get('root_cause', '')} Fix: {f.get('fix', 'n/a')}")
+
+
+fmt_finding = _fmt
 
 
 def evaluate(report: str, raw_bandit: list[dict] | None) -> tuple[str, str, list[str]]:
