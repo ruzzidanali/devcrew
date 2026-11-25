@@ -156,7 +156,7 @@ def summarize(records: list[dict], stages: list[str], run_id: str) -> str:
              "to a human: it is NOT counted as caught. Errored runs are excluded from the counts.", "",
              "| Case | Split | Class | " + " | ".join(names[s] for s in stages) + " | Avg calls | Avg tokens in/out | Avg sec |",
              "|---|---|---|" + "---|" * len(stages) + "---|---|---|"]
-    totals: dict[tuple[str, str], list[int]] = {}  # (split, stage) -> [hits, runs, proven]
+    totals: dict[tuple[str, str], list[int]] = {}  # (split, stage) -> [hits, runs, proven, escalated]
     for cid in sorted(by_case, key=lambda c: order.get(c, 99)):
         recs = by_case[cid]
         meta = next(c for c in CASES if c["id"] == cid)
@@ -172,8 +172,8 @@ def summarize(records: list[dict], stages: list[str], run_id: str) -> str:
             if esc:
                 cell += f" [{esc} escalated]"
             cells.append(cell)
-            t = totals.setdefault((meta["split"], s), [0, 0, 0])
-            t[0] += hit; t[1] += len(valid); t[2] += proven
+            t = totals.setdefault((meta["split"], s), [0, 0, 0, 0])
+            t[0] += hit; t[1] += len(valid); t[2] += proven; t[3] += esc
         costs = [sum(st["cost"][k] for st in r["stages"].values()) for r in recs for k in ("calls",)]
         tin = [sum(st["cost"]["tokens_in"] for st in r["stages"].values()) for r in recs]
         tout = [sum(st["cost"]["tokens_out"] for st in r["stages"].values()) for r in recs]
@@ -187,9 +187,10 @@ def summarize(records: list[dict], stages: list[str], run_id: str) -> str:
                          ("control", "Clean controls (false alarms; lower is better)")):
         parts = []
         for s in stages:
-            hit, runs, proven = totals.get((split, s), [0, 0, 0])
+            hit, runs, proven, esc = totals.get((split, s), [0, 0, 0, 0])
             if runs:
                 extra = f", {proven} proven" if s == "red" and split != "control" else ""
+                extra += f", {esc} escalated to a human" if esc else ""
                 parts.append(f"{names[s]} {hit}/{runs}{extra}")
         if parts:
             lines.append(f"- **{label}:** " + " | ".join(parts))
