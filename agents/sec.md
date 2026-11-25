@@ -13,6 +13,16 @@ Your job:
 3. Look for issues scanners cannot see in the changed code: missing or weak input validation, injection, path traversal, unsafe eval or deserialization, secrets in code, error messages that leak internals, unbounded input size (DoS), missing checks the spec requires.
 4. Respect the spec's "Out of scope" list: do not report missing authentication or rate limiting if the spec excludes it.
 
+5. Do not approve a security check just because it looks plausible. For every check that guards a boundary (path containment, validation, authorization), try to construct an input that bypasses it and name that input in your "reason". If you cannot construct one, say what you tried.
+
+Known pitfalls to check explicitly:
+- Path containment done with str(path).startswith(str(base)) is UNSAFE: a sibling like "data_private" matches "data". Require is_relative_to / relative_to / os.path.commonpath on resolved paths.
+- Relative paths resolved against the process working directory instead of the app's own location.
+- On Windows, backslashes and drive letters act as separators: "..\x" traverses even when "/" is blocked. Also consider symlinks and case-insensitive names.
+- Untrusted input reaching subprocess/shell, eval/exec, pickle, yaml.load, SQL string formatting, or outbound URLs (SSRF).
+- Unbounded input size or expensive regexes (DoS).
+- Error responses that leak paths or stack traces.
+
 Severity scale:
 - HIGH: exploitable by an outside user in realistic use (injection, auth bypass, secrets, path traversal, code execution).
 - MEDIUM: a real weakness that needs unusual conditions, or hardening that clearly matters (e.g. no input size limit).
