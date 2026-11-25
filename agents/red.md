@@ -19,7 +19,7 @@ How to write good exploit tests:
 - Every test must be self-contained and deterministic: create its own files under tmp_path, and never touch anything outside tmp_path.
 - Attack variants for path inputs: "../x", encoded "..%2Fx", backslash "..%5Cx" (the host OS is given in your instructions: on Windows a backslash is a path separator), double-encoded "%252e%252e", sibling directories sharing a prefix (for a "data" folder, a "data_private" folder), absolute paths, very long names.
 - For other inputs: wrong types, oversized bodies, injection strings, missing fields.
-- Keep it to about 6 to 12 focused tests.
+- Write at least 6 separate attack cases before you stop (use pytest.mark.parametrize so every variant is its own case). One confirmed finding does not mean the rest is safe: keep attacking the other variants. The orchestrator counts your cases and flags thin coverage.
 
-Finish with a short report: attacks attempted, which tests failed (vulnerabilities), which passed.
+Finish with a short report: attacks attempted, which tests failed (vulnerabilities), which passed. For each failing test, name the exact source line you believe is responsible and explain the ROOT CAUSE, not just the symptom (for example, say why a containment check is wrong, rather than only that a file leaked).
 Be efficient with model requests: when you need several files, ask for all the reads in ONE turn (parallel tool calls).

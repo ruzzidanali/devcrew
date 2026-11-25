@@ -9,6 +9,7 @@ Key design choices:
   continues instead of paying for the finished steps again.
 """
 import json
+import re
 import subprocess
 
 from core.agent import TRACE_DIR, Trace, run_agent
@@ -56,6 +57,19 @@ def _security_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, l
     return verdict, info, notes
 
 
+MIN_ATTACK_CASES = 4
+
+
+def _attack_count(pytest_output: str) -> int:
+    """How many attack cases actually ran, read from pytest's summary line (passed + failed + errors)."""
+    last = next((ln for ln in reversed(pytest_output.splitlines()) if ln.strip()), "")
+    return sum(int(n) for n, _ in re.findall(r"(\d+) (passed|failed|errors?)", last))
+
+
+def _clip(text: str, limit: int = 2500) -> str:
+    return text if len(text) <= limit else text[: limit // 2] + "\n...[clipped]...\n" + text[-limit // 2:]
+
+
 def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, list[str]]:
     """Red team writes exploit tests; the verdict is a real pytest run of tests/security."""
     task = (f"Specification:\n{spec}\n\nChanged files (git status):\n{changed_files(ws)}\n\n"
@@ -64,9 +78,12 @@ def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, li
     code, out = ws.pytest("tests/security")  # ground truth
     summary = next((ln for ln in reversed(out.splitlines()) if ln.strip()), "")
     trace.log("redteam", pytest_exit=code, output=out, report=report)
-    print(f"\n[orchestrator] red-team exploit tests exit code: {code}")
+    cases = _attack_count(out)
+    thin = " THIN COVERAGE: fewer than %d attack cases, consider rerunning." % MIN_ATTACK_CASES if cases < MIN_ATTACK_CASES else ""
+    print(f"\n[orchestrator] red-team exploit tests exit code: {code} | attack cases run: {cases}")
+    trace.log("redteam_coverage", cases=cases)
     if code == 0:
-        return "pass", "", [f"RED TEAM: every exploit test was defended ({summary})"]
+        return "pass", "", [f"RED TEAM: every exploit test was defended ({summary}).{thin}"]
     if code == 5:
         return "pass", "", ["RED TEAM wrote no exploit tests: check that this is plausible for this change"]
     if code in (2, 3, 4):
@@ -88,7 +105,7 @@ def run_redteam_only(ws: Workspace) -> bool:
     for n in notes:
         print("  - " + n)
     if verdict != "pass":
-        print(info[-1500:])
+        print(_clip(info))
     print("\nExploit tests are in tests/security/. Keep them (git add) or discard (git clean -fd target_repo/tests/security).")
     return verdict == "pass"
 
