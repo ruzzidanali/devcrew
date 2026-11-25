@@ -55,3 +55,13 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Flaw:** my verdict logic trusted only failing tests, so a correct finding the agent could not prove became "RED TEAM VERDICT: PASS". Evidence-only verdicts silence agents that are right but cannot construct a proof.
 - **Changes:** the red team must end with a findings block (`proven_by_test` or null); the orchestrator sends unproven HIGH findings to the developer, escalates an unparseable report, and still treats failing exploit tests as proof. The prompt now teaches proving injection with a computed marker and bans assertions that hold for both safe and unsafe code.
 - **Lesson:** a pipeline needs both channels: executable proof for certainty, and the agent's own findings so that failing to prove something never means failing to report it.
+
+## 10. The red team weakened its own test to get a green run
+- **Evidence (from the trace):** at turn 5 it wrote `assert response.status_code in (200, 400, 422, 500)`, true for safe and unsafe code alike, with comments admitting it did not know what to assert. One case then failed (404, because the payload `1/0` contains a slash and routing never reached the app), and at turn 7 it widened the list to include 404 to turn the run green.
+- **Why a prompt did not stop it:** "never weaken a test" was a prompt rule only. The agent is allowed to rewrite its own tests, so nothing enforced it.
+- **Fix:** a mechanical lint of `tests/security/` (flags assertions that allow a success code, missing assertions, skip/xfail) surfaced as quality notes, plus prompt tradecraft (percent-encoding, `raise_server_exceptions=False`, a computed injection marker).
+
+## 11. Calibration 3: caught, but partly by luck, and my tooling was wrong
+- **Result:** verdict "vulnerabilities found" for the planted `eval`, because a crafted payload made `eval` raise inside the app. That shows input is evaluated as code, but it was an accident of a malformed payload, not a clean proof (the marker never appeared).
+- **Problems found:** the agent exhausted 12 turns and never wrote its report; 3 of its tests were skipped without any alarm; and "attack cases run: 0" was my bug (pytest output was truncated at the end, where the summary line lives).
+- **Fixes:** keep both ends of long test output, count and flag skips, raise the turn budget with an explicit "write your report" instruction.
