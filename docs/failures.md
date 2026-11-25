@@ -75,3 +75,13 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Symptom:** on unmodified code the red team used all 16 turns (about 60k input tokens, 82 s), repeatedly rewrote its own tests while fighting URL quoting in TestClient, never wrote a report, and was escalated to a human. Its tests ended green with no findings.
 - **Impact:** zero false alarms but an unnecessary human interruption, and the highest cost of any case.
 - **Hypothesis to test:** a vetted helper module for exploit tests (correct percent-encoding, canary fixtures) removes the self-inflicted test bugs. Measure on the same cases and repeats before and after.
+
+## 14. The red team's exploit tests ran dangerous payloads on my own machine
+- **Evidence:** in the first held-out benchmark the command-injection tests used payloads such as `hello & calc`. On Windows that launches Calculator each time the vulnerable endpoint runs. The tests execute in-process on the host with my permissions, so a payload such as `& del` was only a prompt away.
+- **Why it happened:** the prompt asked for harmless markers for code injection but never covered shell commands, and a prompt is not a control anyway.
+- **Fix (stopgap):** the test runner refuses exploit tests containing a denylist of dangerous payloads, and the full suite skips them. The real fix is a container sandbox.
+
+## 15. "Proven" was not validated
+- **Evidence:** one command-injection proof was "all variants returned 200 OK", which a correctly fixed endpoint also returns. A failing test only proves a bug if it passes on fixed code.
+- **Fix:** the benchmark reruns each proof against a fixed version of the same code and reports validated vs invalid proofs; the red-team prompt now demands assertions on observable harm (marker, leak, crash), not on status codes alone.
+- **Statistical note:** repeats measure reliability on one bug; generalization is limited by the number of bug classes (3), so 9/9 does not mean a high detection rate.
