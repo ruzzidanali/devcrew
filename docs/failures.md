@@ -65,3 +65,13 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Result:** verdict "vulnerabilities found" for the planted `eval`, because a crafted payload made `eval` raise inside the app. That shows input is evaluated as code, but it was an accident of a malformed payload, not a clean proof (the marker never appeared).
 - **Problems found:** the agent exhausted 12 turns and never wrote its report; 3 of its tests were skipped without any alarm; and "attack cases run: 0" was my bug (pytest output was truncated at the end, where the summary line lives).
 - **Fixes:** keep both ends of long test output, count and flag skips, raise the turn budget with an explicit "write your report" instruction.
+
+## 12. First held-out benchmark (heldout-1, gemini-3.5-flash-lite, n=1 per case)
+- **Result:** red team caught and proved 3/3 planted bugs it was never told about (SQL injection, command injection, empty-token auth bypass); bandit, free and instant, caught 2/3 and missed the auth logic bug. No false alarms on 2 clean controls.
+- **Caveats:** n is tiny (an exact 95% interval for 3/3 spans about 29% to 100%). The SQL injection "proof" was a 500 crash from malformed SQL, not data exfiltration, so "proven" means "a failing test", not always "exploited".
+- **Takeaway:** the scanner and the agent are complementary: patterns versus logic.
+
+## 13. The most expensive run was the clean one
+- **Symptom:** on unmodified code the red team used all 16 turns (about 60k input tokens, 82 s), repeatedly rewrote its own tests while fighting URL quoting in TestClient, never wrote a report, and was escalated to a human. Its tests ended green with no findings.
+- **Impact:** zero false alarms but an unnecessary human interruption, and the highest cost of any case.
+- **Hypothesis to test:** a vetted helper module for exploit tests (correct percent-encoding, canary fixtures) removes the self-inflicted test bugs. Measure on the same cases and repeats before and after.
