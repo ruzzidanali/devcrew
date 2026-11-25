@@ -48,3 +48,10 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Weaknesses:** only 1 attack case although the prompt asked for 6 to 12, and that case was the trick my prompt names, so this was not a blind test. It blamed unsanitized backslashes instead of the real root cause (a string-prefix comparison), which could steer a fix toward a band-aid.
 - **Changes:** the prompt now requires at least 6 parametrized cases plus a root-cause line; the orchestrator counts attack cases from pytest's summary and flags fewer than 4.
 - **Lesson:** a failing exploit test shows one attack works. A fix that makes it pass shows that attack is closed, not that the root cause is fixed.
+
+## 9. Red-team calibration 2: found by reading, could not prove, pipeline said PASS
+- **Setup:** planted `eval("'Hello, " + name + "!'")` in `/greet` (a bug class not named in any prompt), ran `--redteam-only` on master's secure `/files`.
+- **Result:** 11 turns, about 31k input tokens, 19 attack cases across three endpoints, all green. The written report nonetheless identified the `eval` as critical code injection with the correct root cause.
+- **Flaw:** my verdict logic trusted only failing tests, so a correct finding the agent could not prove became "RED TEAM VERDICT: PASS". Evidence-only verdicts silence agents that are right but cannot construct a proof.
+- **Changes:** the red team must end with a findings block (`proven_by_test` or null); the orchestrator sends unproven HIGH findings to the developer, escalates an unparseable report, and still treats failing exploit tests as proof. The prompt now teaches proving injection with a computed marker and bans assertions that hold for both safe and unsafe code.
+- **Lesson:** a pipeline needs both channels: executable proof for certainty, and the agent's own findings so that failing to prove something never means failing to report it.
