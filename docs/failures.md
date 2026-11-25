@@ -32,3 +32,12 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Round 1:** Dev used FastAPI's `Path(max_length=20)`, which answers 422 before the custom 400 check runs. QA's test failed and explained why.
 - **Round 2:** Dev removed the validator and checked the length in the handler. 13 tests passed.
 - **Mutation check:** changing `.upper()` to `.lower()` made 2 of 8 tests fail, so the tests do catch regressions.
+
+## 7. Path traversal bypass approved by QA and the AI security reviewer
+- **Task:** `GET /files/{filename}` serving files from `data/`.
+- **Bug:** containment was checked with `str(path).startswith(str(data_dir))`, so `..\data_private\x.txt` (a sibling directory sharing the prefix) returned 200. Reachable on Windows via a backslash, which routing treats as part of one filename.
+- **Found by:** my own manual attack script, after the crew passed every gate (17 tests, bandit clean, pip-audit clean, security agent: no findings).
+- **Why every layer missed it:** bandit has no rule for this pattern; QA wrote a single traversal test, with no sibling or backslash cases; the security agent read the line and judged it correct instead of trying to bypass it.
+- **Fix:** `is_relative_to`, plus a regression test that fails on the old code.
+- **Changes to the system:** the security prompt now requires an attempted bypass for every security check, with a pitfall checklist; the QA prompt requires hostile-input tests for any path or URL input.
+- **Secondary finding:** the spec said "next to the app" but the code resolves `data/` relative to the process working directory. The spec was ambiguous.

@@ -42,7 +42,7 @@ def get_file(filename: str = Path(...)):
         raise HTTPException(status_code=404, detail="File not found")
 
     # Ensure the file is strictly inside the data directory to prevent path traversal
-    if not str(file_path).startswith(str(data_dir)) or not file_path.is_file():
+    if not file_path.is_relative_to(data_dir) or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
     try:
