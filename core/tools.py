@@ -50,6 +50,9 @@ class Workspace:
         rel = p.relative_to(self.root)
         return bool(rel.parts) and rel.parts[0] == "tests"
 
+    def _is_security_path(self, p: Path) -> bool:
+        return p.relative_to(self.root).parts[:2] == ("tests", "security")
+
     def write_file(self, path: str, content: str) -> str:
         """Source files only. Tests belong to QA (write_test): developers can't weaken the tests."""
         p = self.resolve(path)
@@ -64,9 +67,27 @@ class Workspace:
         p = self.resolve(path)
         if not self._is_test_path(p):
             raise PermissionError("write_test can only write inside tests/")
+        if self._is_security_path(p):
+            raise PermissionError("tests/security/ belongs to the red team; write_test cannot modify it")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         return f"Wrote {len(content)} chars to {path}"
+
+    def write_security_test(self, path: str, content: str) -> str:
+        """Exploit tests only: path must be inside tests/security/."""
+        p = self.resolve(path)
+        if not self._is_test_path(p) or not self._is_security_path(p):
+            raise PermissionError("write_security_test can only write inside tests/security/")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        init = self.root / "tests" / "security" / "__init__.py"
+        if not init.exists():
+            init.write_text("", encoding="utf-8")
+        p.write_text(content, encoding="utf-8")
+        return f"Wrote {len(content)} chars to {path}"
+
+    def run_security_tests(self) -> str:
+        code, out = self.pytest("tests/security")
+        return f"exit_code: {code}\n{out}"
 
     def clear_bytecode(self):
         """Agents rewrite files fast; same-size edits within one second can leave stale .pyc caches."""
@@ -74,12 +95,18 @@ class Workspace:
             if ".venv" not in d.parts:
                 shutil.rmtree(d, ignore_errors=True)
 
-    def pytest(self) -> tuple[int, str]:
-        """Run the test suite. Used by run_tests AND by the orchestrator as ground truth."""
+    def pytest(self, target: str | None = None) -> tuple[int, str]:
+        """Run the test suite (or one folder). Used by the run_* tools AND by the orchestrator as ground truth.
+        Returns pytest's exit code: 0 pass, 1 failures, 5 nothing collected (also returned for a missing folder)."""
         self.clear_bytecode()
+        cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short"]
+        if target:
+            if not self.resolve(target).exists():
+                return 5, f"no tests found: {target} does not exist"
+            cmd.append(target)
         try:
             r = subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "--tb=short"], cwd=self.root,
+                cmd, cwd=self.root,
                 capture_output=True, text=True, timeout=SHELL_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired:
@@ -138,7 +165,7 @@ TOOL_SCHEMAS = {
     },
     "write_test": {
         "name": "write_test",
-        "description": "Create or overwrite a test file. The path must be inside tests/ (e.g. tests/test_health.py).",
+        "description": "Create or overwrite a test file. The path must be inside tests/ but NOT tests/security/ (e.g. tests/test_health.py).",
         "input_schema": {
             "type": "object",
             "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
@@ -148,6 +175,21 @@ TOOL_SCHEMAS = {
     "run_tests": {
         "name": "run_tests",
         "description": "Run the project's pytest suite and return the exit code and output.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    "write_security_test": {
+        "name": "write_security_test",
+        "description": ("Create or overwrite an EXPLOIT test inside tests/security/ (e.g. tests/security/test_files_attacks.py). "
+                        "Write tests that assert the SAFE behaviour, so the test FAILS when the attack works."),
+        "input_schema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+            "required": ["path", "content"],
+        },
+    },
+    "run_security_tests": {
+        "name": "run_security_tests",
+        "description": "Run only the exploit tests in tests/security/ and return the exit code and output.",
         "input_schema": {"type": "object", "properties": {}},
     },
     "run_shell": {

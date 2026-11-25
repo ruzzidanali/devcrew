@@ -13,6 +13,7 @@ You act as the CEO: agents do the work, you approve the merge.
 - [x] Phase 3: Role system (Lead, Dev, QA) defined in `agents/*.md`
 - [x] Phase 4 (basic): QA loop grounded in a real pytest run, capped at N rounds
 - [x] Phase 5: Security agent (bandit + pip-audit evidence, agent triage, fail-closed verdict)
+- [x] Phase 5b: Red-team agent whose findings are failing exploit tests in `tests/security/`
 - [ ] Phase 6: Orchestrator state machine + human approval
 - [ ] Phase 7: Trace viewer / observability
 - [ ] Phase 8: Eval benchmark
@@ -59,6 +60,7 @@ and `git diff` in `target_repo/` (init a git repo there first so you can review/
 - **Ground-truth verdicts:** the orchestrator runs pytest itself; agent claims are never trusted.
 - **Artifacts, not chat:** spec, summaries and test output are passed between agents, each with a fresh context.
 - **Security fails closed:** scanners produce evidence, the security agent triages it, and the orchestrator blocks on confirmed HIGH findings or escalates if the review is unparseable or skips a scanner HIGH.
+- **Executable security evidence:** the red team can only write exploit tests (`tests/security/`), and a failing exploit test is the finding. QA cannot edit those tests, and Dev cannot edit any tests.
 - **Capped loop + human gate:** at most N dev/QA rounds, then escalation; nothing is committed automatically.
 
 - **Provider-agnostic:** OpenAI-compatible API, so the same loop runs on Gemini, Groq, Ollama or paid models.

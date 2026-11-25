@@ -1,4 +1,4 @@
-"""The 'company': Lead writes a spec, Dev implements, QA tests, Security reviews.
+"""The 'company': Lead writes a spec, Dev implements, QA tests, Security reviews, Red team attacks.
 Loop until every gate passes or we give up and escalate to the human.
 
 Key design choices:
@@ -56,8 +56,45 @@ def _security_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, l
     return verdict, info, notes
 
 
+def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, list[str]]:
+    """Red team writes exploit tests; the verdict is a real pytest run of tests/security."""
+    task = (f"Specification:\n{spec}\n\nChanged files (git status):\n{changed_files(ws)}\n\n"
+            "Attack the change: write exploit tests in tests/security/, run them, and report.")
+    report = _run("red", task, ws)
+    code, out = ws.pytest("tests/security")  # ground truth
+    summary = next((ln for ln in reversed(out.splitlines()) if ln.strip()), "")
+    trace.log("redteam", pytest_exit=code, output=out, report=report)
+    print(f"\n[orchestrator] red-team exploit tests exit code: {code}")
+    if code == 0:
+        return "pass", "", [f"RED TEAM: every exploit test was defended ({summary})"]
+    if code == 5:
+        return "pass", "", ["RED TEAM wrote no exploit tests: check that this is plausible for this change"]
+    if code in (2, 3, 4):
+        return "inconclusive", f"The red-team tests could not run (pytest exit {code}):\n{out[-800:]}", []
+    return "fix", ("Red-team exploit tests FAIL, which means real vulnerabilities. "
+                   "Fix the SOURCE so they pass. Do not touch tests.\n\n"
+                   f"Red-team report:\n{report}\n\nActual pytest output:\n{out}"), []
+
+
+def run_redteam_only(ws: Workspace) -> bool:
+    """Attack the code as it is now (no Lead/Dev/QA). Handy for calibration and evals with planted bugs."""
+    trace = Trace("redteam")
+    try:
+        verdict, info, notes = _redteam_stage("(no spec: review the existing code)", ws, trace)
+    except RuntimeError as e:
+        print(f"\nSTOPPED: {e}")
+        return False
+    print(f"\nRED TEAM VERDICT: {'VULNERABILITIES FOUND' if verdict == 'fix' else verdict.upper()}")
+    for n in notes:
+        print("  - " + n)
+    if verdict != "pass":
+        print(info[-1500:])
+    print("\nExploit tests are in tests/security/. Keep them (git add) or discard (git clean -fd target_repo/tests/security).")
+    return verdict == "pass"
+
+
 def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3,
-             resume: bool = False, security: bool = True) -> bool:
+             resume: bool = False, security: bool = True, redteam: bool = True) -> bool:
     trace = Trace("crew")
     state = {"request": request, "spec": None, "round": 1, "dev_summary": None, "feedback": ""}
     if resume:
@@ -67,7 +104,7 @@ def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3,
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         print(f"Resuming: round {state['round']}, "
               f"{'QA' if state['dev_summary'] else 'Dev'} is next. Request: {state['request']}")
-    trace.log("start", request=state["request"], max_rounds=max_rounds, resumed=resume, security=security)
+    trace.log("start", request=state["request"], max_rounds=max_rounds, resumed=resume, security=security, redteam=redteam)
 
     try:
         if not state["spec"]:
@@ -112,6 +149,19 @@ def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3,
                     state["dev_summary"] = None
                     _save(state)
                     continue
+                if redteam:
+                    rverdict, rinfo, rnotes = _redteam_stage(spec, ws, trace)
+                    if rverdict == "inconclusive":
+                        print(f"\nESCALATING TO HUMAN: red-team stage inconclusive. {rinfo}")
+                        trace.log("end", result="redteam_inconclusive", rounds=rnd, info=rinfo)
+                        _show_changes(ws)
+                        return False
+                    if rverdict == "fix":
+                        state["feedback"] = rinfo
+                        state["dev_summary"] = None
+                        _save(state)
+                        continue
+                    notes += rnotes
 
             print("\nALL CHECKS PASS. Ready for human review.")
             if notes:
