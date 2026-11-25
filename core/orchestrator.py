@@ -14,7 +14,7 @@ import subprocess
 
 from core.agent import TRACE_DIR, Trace, run_agent
 from core.roles import load_role
-from core.security import BLOCKING, changed_files, evaluate, fmt_finding, parse_findings, run_bandit, run_pip_audit
+from core.security import BLOCKING, changed_files, evaluate, fmt_finding, lint_exploit_tests, parse_findings, run_bandit, run_pip_audit
 from core.tools import Workspace
 
 STATE_FILE = TRACE_DIR / "last_run.json"
@@ -66,6 +66,12 @@ def _attack_count(pytest_output: str) -> int:
     return sum(int(n) for n, _ in re.findall(r"(\d+) (passed|failed|errors?)", last))
 
 
+def _skip_count(pytest_output: str) -> int:
+    last = next((ln for ln in reversed(pytest_output.splitlines()) if ln.strip()), "")
+    m = re.search(r"(\d+) skipped", last)
+    return int(m.group(1)) if m else 0
+
+
 def _clip(text: str, limit: int = 2500) -> str:
     return text if len(text) <= limit else text[: limit // 2] + "\n...[clipped]...\n" + text[-limit // 2:]
 
@@ -82,6 +88,13 @@ def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, li
     thin = " THIN COVERAGE: fewer than %d attack cases, consider rerunning." % MIN_ATTACK_CASES if cases < MIN_ATTACK_CASES else ""
     print(f"\n[orchestrator] red-team exploit tests exit code: {code} | attack cases run: {cases}")
     trace.log("redteam_coverage", cases=cases)
+    quality = lint_exploit_tests(ws)
+    skipped = _skip_count(out)
+    if skipped:
+        quality.append(f"{skipped} exploit test(s) were SKIPPED: a skipped attack proves nothing")
+    for q in quality:
+        print(f"[orchestrator] red-team test quality: {q}")
+    trace.log("redteam_quality", notes=quality)
     findings = parse_findings(report)
     if code in (2, 3, 4):
         return "inconclusive", f"The red-team tests could not run (pytest exit {code}):\n{out[-800:]}", []
@@ -103,7 +116,7 @@ def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, li
         notes.insert(0, "RED TEAM wrote no exploit tests: check that this is plausible for this change")
     else:
         notes.insert(0, f"RED TEAM: every exploit test was defended ({summary}).{thin}")
-    return "pass", "", notes
+    return "pass", "", notes + [f"QUALITY {q}" for q in quality]
 
 
 def run_redteam_only(ws: Workspace) -> bool:

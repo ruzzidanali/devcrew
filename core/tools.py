@@ -99,7 +99,7 @@ class Workspace:
         """Run the test suite (or one folder). Used by the run_* tools AND by the orchestrator as ground truth.
         Returns pytest's exit code: 0 pass, 1 failures, 5 nothing collected (also returned for a missing folder)."""
         self.clear_bytecode()
-        cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short"]
+        cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-rs"]
         if target:
             if not self.resolve(target).exists():
                 return 5, f"no tests found: {target} does not exist"
@@ -111,7 +111,7 @@ class Workspace:
             )
         except subprocess.TimeoutExpired:
             return 124, f"pytest timed out after {SHELL_TIMEOUT_SECONDS}s"
-        return r.returncode, _truncate(r.stdout + r.stderr)
+        return r.returncode, _truncate_ends(r.stdout + r.stderr)
 
     def run_tests(self) -> str:
         code, out = self.pytest()
@@ -127,6 +127,13 @@ class Workspace:
             return f"Command timed out after {SHELL_TIMEOUT_SECONDS}s"
         out = f"exit_code: {r.returncode}\n--- stdout ---\n{r.stdout}\n--- stderr ---\n{r.stderr}"
         return _truncate(out)
+
+
+def _truncate_ends(text: str, head: int = 3000, tail: int = 4500) -> str:
+    """For test output: the summary line is at the END, so never drop the tail."""
+    if len(text) <= head + tail:
+        return text
+    return text[:head] + f"\n...[clipped {len(text) - head - tail} chars]...\n" + text[-tail:]
 
 
 def _truncate(text: str) -> str:

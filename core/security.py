@@ -7,6 +7,7 @@ the orchestrator makes the final call and FAILS CLOSED:
   - confirmed HIGH/CRITICAL   -> send back to the developer
   - HIGH dismissed as false positive -> allowed, but listed for the human to double-check
 """
+import ast
 import json
 import re
 import subprocess
@@ -126,3 +127,42 @@ def evaluate(report: str, raw_bandit: list[dict] | None) -> tuple[str, str, list
     if confirmed:
         return "fix", "Security findings to fix:\n" + "\n".join(_fmt(f) for f in confirmed), notes
     return "pass", "", notes
+
+
+# ---- mechanical checks on the red team's own tests (prompts alone did not stop test-weakening) ----
+def _is_weak_status_assert(a: ast.Assert) -> bool:
+    """assert response.status_code in (200, 400, ...): passes for safe AND unsafe code when it allows a 2xx."""
+    t = a.test
+    if not (isinstance(t, ast.Compare) and isinstance(t.left, ast.Attribute) and t.left.attr == "status_code"
+            and isinstance(t.ops[0], ast.In) and isinstance(t.comparators[0], (ast.Tuple, ast.List, ast.Set))):
+        return False
+    codes = [e.value for e in t.comparators[0].elts if isinstance(e, ast.Constant) and isinstance(e.value, int)]
+    return any(200 <= c < 300 for c in codes)
+
+
+def lint_exploit_tests(ws: Workspace) -> list[str]:
+    """Flag exploit tests that cannot fail (weak or missing assertions) or that dodge failure (skip/xfail)."""
+    notes: list[str] = []
+    d = ws.root / "tests" / "security"
+    if not d.is_dir():
+        return notes
+    for f in sorted(d.glob("test_*.py")):
+        try:
+            tree = ast.parse(f.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            notes.append(f"UNPARSEABLE exploit test file: {f.name}")
+            continue
+        for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and n.name.startswith("test_")):
+            asserts = [n for n in ast.walk(fn) if isinstance(n, ast.Assert)]
+            weak = [a for a in asserts if _is_weak_status_assert(a)]
+            if not asserts:
+                notes.append(f"WEAK exploit test {f.name}::{fn.name}: no assertions, it cannot fail")
+            elif len(weak) == len(asserts):
+                notes.append(f"WEAK exploit test {f.name}::{fn.name}: only accepts status codes that include a "
+                             "success code, so it passes for safe and unsafe code alike")
+            dodges = {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)} | \
+                     {n.attr for d_ in fn.decorator_list for n in ast.walk(d_) if isinstance(n, ast.Attribute)}
+            if dodges & {"skip", "skipif", "xfail"}:
+                notes.append(f"SKIP/XFAIL in exploit test {f.name}::{fn.name}: a skipped attack proves nothing")
+    return notes
