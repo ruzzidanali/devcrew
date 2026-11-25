@@ -41,3 +41,10 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Fix:** `is_relative_to`, plus a regression test that fails on the old code.
 - **Changes to the system:** the security prompt now requires an attempted bypass for every security check, with a pitfall checklist; the QA prompt requires hostile-input tests for any path or URL input.
 - **Secondary finding:** the spec said "next to the app" but the code resolves `data/` relative to the process working directory. The spec was ambiguous.
+
+## 8. Red-team calibration with a planted bug
+- **Setup:** reintroduced the `startswith` containment bug on a throwaway branch, deleted my regression test, ran `--redteam-only`.
+- **Result:** caught in 8 turns (about 17k tokens) by one exploit test (`200 >= 400`, canary leaked).
+- **Weaknesses:** only 1 attack case although the prompt asked for 6 to 12, and that case was the trick my prompt names, so this was not a blind test. It blamed unsanitized backslashes instead of the real root cause (a string-prefix comparison), which could steer a fix toward a band-aid.
+- **Changes:** the prompt now requires at least 6 parametrized cases plus a root-cause line; the orchestrator counts attack cases from pytest's summary and flags fewer than 4.
+- **Lesson:** a failing exploit test shows one attack works. A fix that makes it pass shows that attack is closed, not that the root cause is fixed.
