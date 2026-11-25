@@ -12,6 +12,7 @@ from pathlib import Path
 
 from openai import APIConnectionError, APIStatusError, OpenAI
 
+from core import metrics
 from core.tools import TOOL_SCHEMAS, Workspace, execute_tool
 
 TRACE_DIR = Path(__file__).resolve().parent.parent / "traces"
@@ -92,6 +93,7 @@ def chat_with_retry(client, trace, retries: int = 6, **kwargs):
                 ) from e
             hinted = _retry_delay(e)
             wait = min(90, hinted + 1) if hinted else min(60, 5 * 2 ** attempt)
+            metrics.add(retries=1)
             trace.log("retry", status=e.status_code, attempt=attempt + 1, wait=wait, body=body[:300])
             if attempt == 0:
                 print(f"   (provider returned {e.status_code}: {body[:180]})")
@@ -99,6 +101,7 @@ def chat_with_retry(client, trace, retries: int = 6, **kwargs):
             time.sleep(wait)
         except APIConnectionError as e:  # includes timeouts
             wait = min(30, 5 * (attempt + 1))
+            metrics.add(retries=1)
             trace.log("retry", error=type(e).__name__, attempt=attempt + 1, wait=wait)
             print(f"   (no response / connection problem: {type(e).__name__}; retrying in {wait}s...)")
             time.sleep(wait)
@@ -132,9 +135,11 @@ def run_agent(
             extra["reasoning_effort"] = os.getenv("LLM_REASONING_EFFORT")
         resp = chat_with_retry(client, trace, model=model, messages=messages,
                                tools=tools, max_tokens=4096, **extra)
+        metrics.add(calls=1)
         if resp.usage:
             tokens_in += resp.usage.prompt_tokens or 0
             tokens_out += resp.usage.completion_tokens or 0
+            metrics.add(tokens_in=resp.usage.prompt_tokens or 0, tokens_out=resp.usage.completion_tokens or 0)
         msg = resp.choices[0].message
         messages.append(msg.model_dump(exclude_none=True))
 

@@ -31,10 +31,10 @@ def _save(state: dict):
     STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def _security_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, list[str]]:
+def _security_stage(spec: str, ws: Workspace, trace: Trace, audit_deps: bool = True) -> tuple[str, str, list[str]]:
     """Run scanners, let the security agent triage, then judge. Returns (verdict, info, notes)."""
     raw, bandit_note = run_bandit(ws)
-    deps = run_pip_audit(ws)
+    deps = run_pip_audit(ws) if audit_deps else "dependency audit skipped (benchmark run)"
     if raw is None:
         print(f"[orchestrator] WARNING: {bandit_note}")
         bandit_text = f"UNAVAILABLE: {bandit_note}"

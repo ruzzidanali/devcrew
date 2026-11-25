@@ -1,0 +1,273 @@
+"""Benchmark runner: plant a known bug in a COPY of target_repo, run the review stages, record who caught it and at what cost.
+
+    python evals/run_evals.py --list
+    python evals/run_evals.py --stages bandit                      # free: no model calls
+    python evals/run_evals.py --cases sql_injection_users --stages bandit,red
+    python evals/run_evals.py --splits heldout,control --repeats 3 --run-id mytest   # re-run with the same id to resume
+Outcomes: bandit/sec -> flagged | clear | escalated | error ; red -> proven | unproven | clear | escalated | error
+"""
+import argparse
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv()
+
+from core import metrics  # noqa: E402
+import core.orchestrator as orch  # noqa: E402
+from core.security import lint_exploit_tests  # noqa: E402
+from core.tools import Workspace  # noqa: E402
+from evals.cases import CASES  # noqa: E402
+
+RESULTS = ROOT / "evals" / "results"
+SPEC = "(no spec: review the existing code)"
+EXCLUDE_NAMES = {"__pycache__", ".pytest_cache", ".git"}
+EXCLUDE_REL = {"tests/security", "tests/test_files_security.py"}  # hand-written security tests would leak answers
+CALLS_PER_STAGE = {"bandit": 0, "sec": 3, "red": 8}  # rough planning numbers
+DETECTED = {"flagged", "proven", "unproven"}
+
+
+# ---------- workspace preparation ----------
+def _rm(path):
+    def fix(func, p, *exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    try:
+        try:
+            shutil.rmtree(path, onexc=fix)
+        except TypeError:
+            shutil.rmtree(path, onerror=fix)
+    except Exception:
+        pass
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.email=eval@devcrew", "-c", "user.name=eval", *args],
+                          cwd=cwd, capture_output=True, text=True)
+
+
+def apply_patches(ws_root: Path, patches: list[dict]):
+    for p in patches:
+        f = ws_root / p["file"]
+        text = f.read_text(encoding="utf-8")
+        if "append" in p:
+            text = text.rstrip("\n") + "\n" + p["append"]
+        else:
+            if text.count(p["find"]) != 1:
+                raise ValueError(f"patch target not found exactly once in {p['file']}: {p['find'][:60]!r}")
+            text = text.replace(p["find"], p["replace"], 1)
+        f.write_text(text, encoding="utf-8")
+
+
+def prepare_workspace(case: dict, target: Path) -> tuple[Path, Path]:
+    tmp = Path(tempfile.mkdtemp(prefix="devcrew-eval-"))
+    dst = tmp / "target"
+
+    def ignore(src, names):
+        rel = Path(src).resolve().relative_to(target.resolve()).as_posix()
+        return {n for n in names if n in EXCLUDE_NAMES or (n if rel == "." else f"{rel}/{n}") in EXCLUDE_REL}
+
+    shutil.copytree(target, dst, ignore=ignore)
+    try:  # a committed baseline makes `git status` show the planted change, like a real run
+        _git(dst, "init", "-q"); _git(dst, "add", "-A"); _git(dst, "commit", "-qm", "baseline")
+    except FileNotFoundError:
+        pass
+    apply_patches(dst, case["patches"])
+    return tmp, dst
+
+
+# ---------- stages ----------
+def stage_bandit(ws: Workspace) -> dict:
+    raw, note = orch.run_bandit(ws)
+    if raw is None:
+        return {"outcome": "error", "note": note}
+    hits = [r for r in raw if r["severity"] in ("MEDIUM", "HIGH")]
+    return {"outcome": "flagged" if hits else "clear", "findings": len(raw), "medium_or_high": len(hits)}
+
+
+def stage_sec(ws: Workspace) -> dict:
+    verdict, info, notes = orch._security_stage(SPEC, ws, orch.Trace("eval-sec"), audit_deps=False)
+    return {"outcome": {"fix": "flagged", "pass": "clear"}.get(verdict, "escalated"), "info": info[:300]}
+
+
+def stage_red(ws: Workspace) -> dict:
+    verdict, info, notes = orch._redteam_stage(SPEC, ws, orch.Trace("eval-red"))
+    code, _ = ws.pytest("tests/security")
+    quality = lint_exploit_tests(ws)
+    if verdict == "fix":
+        outcome = "proven" if code == 1 else "unproven"
+    else:
+        outcome = {"pass": "clear"}.get(verdict, "escalated")
+    return {"outcome": outcome, "pytest_exit": code, "quality_notes": quality, "info": info[:300]}
+
+
+STAGES = {"bandit": stage_bandit, "sec": stage_sec, "red": stage_red}
+
+
+def run_stage(name: str, ws: Workspace) -> dict:
+    metrics.reset()
+    t0 = time.time()
+    try:
+        result = STAGES[name](ws)
+    except RuntimeError as e:  # provider trouble
+        result = {"outcome": "error", "note": str(e)[:300]}
+    result["cost"] = {**metrics.snapshot(), "seconds": round(time.time() - t0, 1)}
+    return result
+
+
+# ---------- reporting ----------
+def _load(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    latest = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            latest[(r["case"], r["repeat"])] = r  # a later record (a retry) replaces an earlier one
+    return list(latest.values())
+
+
+def _errored(rec: dict) -> bool:
+    return any(s["outcome"] == "error" for s in rec["stages"].values())
+
+
+def summarize(records: list[dict], stages: list[str], run_id: str) -> str:
+    names = {"bandit": "Bandit", "sec": "Security agent", "red": "Red team"}
+    by_case: dict[str, list[dict]] = {}
+    for r in records:
+        by_case.setdefault(r["case"], []).append(r)
+    order = {c["id"]: i for i, c in enumerate(CASES)}
+    lines = [f"# Benchmark run `{run_id}`", "",
+             f"Model: `{os.getenv('LLM_MODEL', '?')}` | stages: {', '.join(stages)} | "
+             f"repeats per case: {max((len(v) for v in by_case.values()), default=0)}", "",
+             "Cells: planted bugs show `caught/runs` (red team adds how many were *proven* by a failing test); "
+             "clean controls show `false alarms/runs`. `[n escalated]` means the stage refused to pass and handed the case "
+             "to a human: it is NOT counted as caught. Errored runs are excluded from the counts.", "",
+             "| Case | Split | Class | " + " | ".join(names[s] for s in stages) + " | Avg calls | Avg tokens in/out | Avg sec |",
+             "|---|---|---|" + "---|" * len(stages) + "---|---|---|"]
+    totals: dict[tuple[str, str], list[int]] = {}  # (split, stage) -> [hits, runs, proven]
+    for cid in sorted(by_case, key=lambda c: order.get(c, 99)):
+        recs = by_case[cid]
+        meta = next(c for c in CASES if c["id"] == cid)
+        cells = []
+        for s in stages:
+            valid = [r["stages"][s] for r in recs if s in r["stages"] and r["stages"][s]["outcome"] != "error"]
+            hit = sum(1 for v in valid if v["outcome"] in DETECTED)
+            proven = sum(1 for v in valid if v["outcome"] == "proven")
+            esc = sum(1 for v in valid if v["outcome"] == "escalated")
+            cell = f"{hit}/{len(valid)}" if valid else "n/a"
+            if s == "red" and meta["split"] != "control" and valid:
+                cell += f" (proven {proven})"
+            if esc:
+                cell += f" [{esc} escalated]"
+            cells.append(cell)
+            t = totals.setdefault((meta["split"], s), [0, 0, 0])
+            t[0] += hit; t[1] += len(valid); t[2] += proven
+        costs = [sum(st["cost"][k] for st in r["stages"].values()) for r in recs for k in ("calls",)]
+        tin = [sum(st["cost"]["tokens_in"] for st in r["stages"].values()) for r in recs]
+        tout = [sum(st["cost"]["tokens_out"] for st in r["stages"].values()) for r in recs]
+        secs = [sum(st["cost"]["seconds"] for st in r["stages"].values()) for r in recs]
+        n = max(len(recs), 1)
+        lines.append(f"| {cid} | {meta['split']} | {meta['bug_class']} | " + " | ".join(cells) +
+                     f" | {sum(costs) / n:.0f} | {sum(tin) / n:,.0f} / {sum(tout) / n:,.0f} | {sum(secs) / n:.0f} |")
+    lines += ["", "## Summary", ""]
+    for split, label in (("dev", "Dev split (used while tuning prompts: contaminated)"),
+                         ("heldout", "Held-out split (the honest numbers)"),
+                         ("control", "Clean controls (false alarms; lower is better)")):
+        parts = []
+        for s in stages:
+            hit, runs, proven = totals.get((split, s), [0, 0, 0])
+            if runs:
+                extra = f", {proven} proven" if s == "red" and split != "control" else ""
+                parts.append(f"{names[s]} {hit}/{runs}{extra}")
+        if parts:
+            lines.append(f"- **{label}:** " + " | ".join(parts))
+    lines += ["", "Caveats: small samples, one model, one target app. Treat differences of one or two runs as noise; "
+              "use `--repeats` before drawing conclusions."]
+    return "\n".join(lines)
+
+
+# ---------- main ----------
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="DevCrew planted-bug benchmark")
+    ap.add_argument("--list", action="store_true", help="List cases and exit")
+    ap.add_argument("--cases", help="Comma-separated case ids (default: all)")
+    ap.add_argument("--splits", default="dev,heldout,control")
+    ap.add_argument("--stages", default="bandit,red", help="Any of: bandit (free), sec, red")
+    ap.add_argument("--repeats", type=int, default=1)
+    ap.add_argument("--run-id", default=time.strftime("%Y%m%d-%H%M%S"), help="Reuse an id to resume a run")
+    ap.add_argument("--target", default=str(ROOT / "target_repo"))
+    ap.add_argument("--yes", action="store_true", help="Skip the cost confirmation")
+    args = ap.parse_args(argv)
+
+    if args.list:
+        for c in CASES:
+            print(f"{c['id']:<28} {c['split']:<8} {c['bug_class']}")
+        return 0
+    stages = [s.strip() for s in args.stages.split(",") if s.strip()]
+    bad = [s for s in stages if s not in STAGES]
+    if bad:
+        print(f"Unknown stage(s): {bad}. Choose from {list(STAGES)}")
+        return 2
+    wanted = set(args.cases.split(",")) if args.cases else None
+    splits = set(args.splits.split(","))
+    selected = [c for c in CASES if c["split"] in splits and (wanted is None or c["id"] in wanted)]
+    if not selected:
+        print("No cases selected.")
+        return 2
+
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    jsonl = RESULTS / f"{args.run_id}.jsonl"
+    done = {(r["case"], r["repeat"]) for r in _load(jsonl) if not _errored(r)}
+    todo = [(c, i) for c in selected for i in range(1, args.repeats + 1) if (c["id"], i) not in done]
+    est = sum(CALLS_PER_STAGE[s] for s in stages) * len(todo)
+    print(f"Run '{args.run_id}': {len(todo)} case-run(s) to do ({len(done)} already done). "
+          f"Rough model-call estimate: about {est} (bandit is free).")
+    if est and not args.yes and input("Proceed? [y/N] ").strip().lower() != "y":
+        return 1
+
+    target = Path(args.target)
+    for case, rep in todo:
+        tmp = None
+        try:
+            tmp, ws_path = prepare_workspace(case, target)
+            rec = {"case": case["id"], "split": case["split"], "bug_class": case["bug_class"],
+                   "repeat": rep, "model": os.getenv("LLM_MODEL"), "stages": {}}
+            abort = False
+            for s in stages:
+                rec["stages"][s] = run_stage(s, Workspace(ws_path))
+                if "quota" in rec["stages"][s].get("note", "").lower():
+                    abort = True
+                    break
+        except ValueError as e:  # a planted patch no longer matches target_repo
+            print(f"SKIPPED {case['id']}: {e}")
+            continue
+        finally:
+            if tmp:
+                _rm(tmp)
+        with jsonl.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        print("  " + f"{case['id']} #{rep}: " + ", ".join(f"{s}={rec['stages'][s]['outcome']}" for s in rec["stages"]))
+        if abort:
+            print(f"\nProvider quota exhausted. Resume later with: python evals/run_evals.py --run-id {args.run_id} ...same options")
+            break
+
+    report = summarize(_load(jsonl), stages, args.run_id)
+    (RESULTS / f"{args.run_id}.md").write_text(report, encoding="utf-8")
+    print("\n" + report + f"\n\nSaved: evals/results/{args.run_id}.md (raw: {args.run_id}.jsonl)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
