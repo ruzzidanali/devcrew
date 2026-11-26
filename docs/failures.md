@@ -85,3 +85,13 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Evidence:** one command-injection proof was "all variants returned 200 OK", which a correctly fixed endpoint also returns. A failing test only proves a bug if it passes on fixed code.
 - **Fix:** the benchmark reruns each proof against a fixed version of the same code and reports validated vs invalid proofs; the red-team prompt now demands assertions on observable harm (marker, leak, crash), not on status codes alone.
 - **Statistical note:** repeats measure reliability on one bug; generalization is limited by the number of bug classes (3), so 9/9 does not mean a high detection rate.
+
+## 16. Invalid proofs caused by my own prompt example
+- **Evidence:** in heldout-2 all 3 command-injection proofs were INVALID: the red team's exploit tests also failed on the fixed endpoint. The agent detected the bug every time (9/9 flagged), but its proof was worthless.
+- **Cause:** my safety instructions told it to inject `echo CANARY-7f3a` and assert the canary appears. The banner endpoint reflects its input, so the canary appeared with or without execution. A proof needs output that exists only if the command ran (arithmetic whose result is absent from the payload).
+- **Fix:** prompt changed; and `command_injection_banner` moved from held-out to dev, because a result that changes a prompt contaminates that case. Three fresh held-out classes were added (open redirect, IDOR, pickle), and results now carry a prompt fingerprint so versions cannot be mixed.
+
+## 17. False alarms rose to 2/6 on clean code (0/6 in heldout-1)
+- **Evidence:** in one run the agent wrote a second test file, never ran it, and claimed "all security tests passed"; the orchestrator's own pytest run showed a failure, so ground truth overrode the agent's claim, but the test itself was flawed. In another the agent used all 16 turns with no report and a failing suite on clean code.
+- **Caveat:** the two runs used different prompts and the intervals are very wide (2/6 spans roughly 4% to 78%), so this is a warning, not a trend.
+- **Open question:** how often a red-team exploit test is simply wrong; Dev cannot make an invalid test pass, so a false proof burns rounds until escalation.
