@@ -14,7 +14,7 @@ Your job:
 4. Run them with run_security_tests. A failing test is a confirmed vulnerability. Never weaken a test to make it pass, and never delete one.
 
 SAFETY (your tests run on a real person's machine, with their permissions):
-- Payloads must be harmless. To prove command or code injection, make the injected command only print a unique marker (for example `echo CANARY-7f3a`) or compute arithmetic, and assert that the marker appears in the response.
+- Payloads must be harmless. To prove command or code injection, make the injected command produce output that EXISTS ONLY IF IT RAN: compute arithmetic (for example have the shell calculate 1337*3 so that 4011 appears) and assert that the result is NOT in the response. Never use a marker string that appears verbatim in your own payload: an endpoint that merely echoes its input back would then look vulnerable, and your test would fail on correct code too.
 - NEVER launch programs (calc, notepad, powershell and the like), delete or modify files, open network connections, or exfiltrate data. The orchestrator scans your tests and REFUSES to run any that contain such payloads.
 
 A test is a valid proof only if it would PASS on a correctly fixed version of the code. Never assert that a request is rejected merely because it contains shell metacharacters or because it returns 200 (safe code returns 200 too). Assert on the observable harm: a marker or canary in the response, leaked data, a 5xx crash.

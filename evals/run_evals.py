@@ -7,6 +7,7 @@
 Outcomes: bandit/sec -> flagged | clear | escalated | error ; red -> proven | unproven | clear | escalated | error
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -159,6 +160,14 @@ def _load(path: Path) -> list[dict]:
     return list(latest.values())
 
 
+def prompt_hash() -> str:
+    """Fingerprint of the prompts under test, so results from different prompt versions are never mixed."""
+    h = hashlib.sha1()
+    for name in ("red", "sec"):
+        h.update((ROOT / "agents" / f"{name}.md").read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:8]
+
+
 def _errored(rec: dict) -> bool:
     return any(s["outcome"] == "error" for s in rec["stages"].values())
 
@@ -170,7 +179,8 @@ def summarize(records: list[dict], stages: list[str], run_id: str) -> str:
         by_case.setdefault(r["case"], []).append(r)
     order = {c["id"]: i for i, c in enumerate(CASES)}
     lines = [f"# Benchmark run `{run_id}`", "",
-             f"Model: `{os.getenv('LLM_MODEL', '?')}` | stages: {', '.join(stages)} | "
+             f"Model: `{', '.join(sorted({r.get('model') or '?' for r in records}))}` | "
+             f"prompts: `{', '.join(sorted({r.get('prompts') or 'n/a' for r in records}))}` | stages: {', '.join(stages)} | "
              f"repeats per case: {max((len(v) for v in by_case.values()), default=0)}", "",
              "Cells: planted bugs show `caught/runs`; the red team also shows how many catches were *proven* by a "
              "failing exploit test and how many proofs were *validated* (the same tests pass on the fixed code; "
@@ -260,7 +270,14 @@ def main(argv=None):
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     jsonl = RESULTS / f"{args.run_id}.jsonl"
-    done = {(r["case"], r["repeat"]) for r in _load(jsonl) if not _errored(r)}
+    existing = _load(jsonl)
+    ph = prompt_hash()
+    seen = {r["prompts"] for r in existing if r.get("prompts")}
+    if seen and seen != {ph}:
+        print(f"This run id was started with different prompts ({', '.join(sorted(seen))}) than the current ones ({ph}). "
+              "Results from different prompt versions must not be mixed: choose a new --run-id.")
+        return 3
+    done = {(r["case"], r["repeat"]) for r in existing if not _errored(r)}
     todo = [(c, i) for c in selected for i in range(1, args.repeats + 1) if (c["id"], i) not in done]
     est = sum(CALLS_PER_STAGE[s] for s in stages) * len(todo)
     print(f"Run '{args.run_id}': {len(todo)} case-run(s) to do ({len(done)} already done). "
@@ -274,7 +291,7 @@ def main(argv=None):
         try:
             tmp, ws_path = prepare_workspace(case, target)
             rec = {"case": case["id"], "split": case["split"], "bug_class": case["bug_class"],
-                   "repeat": rep, "model": os.getenv("LLM_MODEL"), "stages": {}}
+                   "repeat": rep, "model": os.getenv("LLM_MODEL"), "prompts": ph, "stages": {}}
             abort = False
             for s in stages:
                 rec["stages"][s] = run_stage(s, Workspace(ws_path))
