@@ -135,7 +135,7 @@ class Workspace:
             _warned_host = True
             print("[sandbox] WARNING: DEVCREW_SANDBOX is off, so exploit tests run on THIS machine "
                   "(payload denylist only). Set DEVCREW_SANDBOX=docker to run them in a container.")
-        cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-rs"]
+        cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-rfEs"]
         warn = ""
         if target is None or target.replace("\\", "/").startswith("tests/security"):
             bad = self.unsafe_payload_violations()

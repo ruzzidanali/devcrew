@@ -90,7 +90,16 @@ Results (model `gemini-3.5-flash-lite`; raw data in `evals/results/`):
 
 False alarms on clean code: bandit 0/10; red team 2/6 in `heldout-2` and 0/4 (plus 1 escalation) in `h3`. Cost per red-team stage: about 8 to 13 model calls and 25k to 43k input tokens.
 
-All numbers above were produced **before the sandbox existed** (tests ran directly on a Windows host). The container is Linux, so platform-specific behaviour such as backslash path separators does not exist there; sandboxed runs are recorded separately and must not be compared with these.
+All numbers above were produced **before the sandbox existed** (tests ran directly on a Windows host). The container is Linux, so platform-specific behaviour such as backslash path separators does not exist there. The same cases were re-run inside the sandbox with the same model and prompts (run `h3-docker`):
+
+| Class | Bandit (free) | Red team flagged | Red proofs validated |
+|---|---|---|---|
+| Open redirect | 0/2 | 1/2 (the other run reported it only as a non-blocking MEDIUM) | 1/2 |
+| IDOR | 0/2 | 2/2 | 2/2 |
+| Insecure deserialization (pickle) | 2/2 | 2/2 | 0/2 (one invalid, one flagged without a failing test) |
+| OS command injection (dev) | 2/2 | 2/2 | 2/2 |
+
+Clean controls under the sandbox: 0/4 false alarms for both stages, no escalations. The difference from the host run (5/6 versus 6/6 flagged) is well inside noise at this sample size, so the honest reading is that moving to the container did not break the pipeline, not that it changed accuracy. These two runs used the first metric definitions: validation was suite-wide (one unrelated flawed test could void a valid proof) and a non-blocking MEDIUM report counted as "clear". Both are fixed for future runs, which record a metrics version and refuse to mix definitions.
 
 What the data supports: the scanner and the agent are **complementary**. Bandit flagged the pattern-based classes (SQL injection, command injection, deserialization) and none of the logic-based ones (authorization, open redirect, IDOR); the red team flagged every class it faced and produced validated proofs for the logic bugs.
 

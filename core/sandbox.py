@@ -122,7 +122,7 @@ def run_in_container(workspace: Path, command: list[str], timeout: int = 60) -> 
 
 
 def run_pytest(workspace: Path, target: str | None, timeout: int = 60) -> tuple[int, str]:
-    cmd = ["python", "-m", "pytest", "-q", "--tb=short", "-rs", "-p", "no:cacheprovider"]
+    cmd = ["python", "-m", "pytest", "-q", "--tb=short", "-rfEs", "-p", "no:cacheprovider"]
     if target:
         cmd.append(target)
     return run_in_container(workspace, cmd, timeout)
