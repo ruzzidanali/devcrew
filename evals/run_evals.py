@@ -25,7 +25,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv()
 
-from core import metrics  # noqa: E402
+from core import metrics, sandbox  # noqa: E402
 import core.orchestrator as orch  # noqa: E402
 from core.security import lint_exploit_tests  # noqa: E402
 from core.tools import Workspace  # noqa: E402
@@ -105,6 +105,8 @@ def stage_sec(ws: Workspace) -> dict:
 def stage_red(ws: Workspace) -> dict:
     verdict, info, notes = orch._redteam_stage(SPEC, ws, orch.Trace("eval-red"))
     code, _ = ws.pytest("tests/security")
+    if code == 7:
+        raise RuntimeError("Sandbox unavailable")
     quality = lint_exploit_tests(ws)
     if verdict == "fix":
         outcome = "proven" if code == 1 else "unproven"
@@ -140,7 +142,7 @@ def validate_proof(case: dict, target: Path, vuln_root: Path) -> bool | None:
         shutil.copytree(vuln_root / "tests" / "security", fixed / "tests" / "security", dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__"))
         code, _ = Workspace(fixed).pytest("tests/security")
-        return code == 0
+        return None if code == 7 else code == 0
     except Exception:
         return None
     finally:
@@ -180,7 +182,9 @@ def summarize(records: list[dict], stages: list[str], run_id: str) -> str:
     order = {c["id"]: i for i, c in enumerate(CASES)}
     lines = [f"# Benchmark run `{run_id}`", "",
              f"Model: `{', '.join(sorted({r.get('model') or '?' for r in records}))}` | "
-             f"prompts: `{', '.join(sorted({r.get('prompts') or 'n/a' for r in records}))}` | stages: {', '.join(stages)} | "
+             f"prompts: `{', '.join(sorted({r.get('prompts') or 'n/a' for r in records}))}` | "
+             f"sandbox: `{', '.join(sorted({r.get('sandbox') or 'off (before sandbox existed)' for r in records}))}` | "
+             f"stages: {', '.join(stages)} | "
              f"repeats per case: {max((len(v) for v in by_case.values()), default=0)}", "",
              "Cells: planted bugs show `caught/runs`; the red team also shows how many catches were *proven* by a "
              "failing exploit test and how many proofs were *validated* (the same tests pass on the fixed code; "
@@ -277,6 +281,12 @@ def main(argv=None):
         print(f"This run id was started with different prompts ({', '.join(sorted(seen))}) than the current ones ({ph}). "
               "Results from different prompt versions must not be mixed: choose a new --run-id.")
         return 3
+    sb = "docker" if sandbox.is_docker() else "off"
+    seen_sb = {r["sandbox"] for r in existing if r.get("sandbox")}
+    if seen_sb and seen_sb != {sb}:
+        print(f"This run id used sandbox={', '.join(sorted(seen_sb))} but it is now sandbox={sb}. Host (Windows) and container "
+              "(Linux) results are not comparable: choose a new --run-id.")
+        return 3
     done = {(r["case"], r["repeat"]) for r in existing if not _errored(r)}
     todo = [(c, i) for c in selected for i in range(1, args.repeats + 1) if (c["id"], i) not in done]
     est = sum(CALLS_PER_STAGE[s] for s in stages) * len(todo)
@@ -291,7 +301,7 @@ def main(argv=None):
         try:
             tmp, ws_path = prepare_workspace(case, target)
             rec = {"case": case["id"], "split": case["split"], "bug_class": case["bug_class"],
-                   "repeat": rep, "model": os.getenv("LLM_MODEL"), "prompts": ph, "stages": {}}
+                   "repeat": rep, "model": os.getenv("LLM_MODEL"), "prompts": ph, "sandbox": sb, "stages": {}}
             abort = False
             for s in stages:
                 rec["stages"][s] = run_stage(s, Workspace(ws_path))

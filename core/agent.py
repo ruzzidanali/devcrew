@@ -12,7 +12,7 @@ from pathlib import Path
 
 from openai import APIConnectionError, APIStatusError, OpenAI
 
-from core import metrics
+from core import metrics, sandbox
 from core.tools import TOOL_SCHEMAS, Workspace, execute_tool
 
 TRACE_DIR = Path(__file__).resolve().parent.parent / "traces"
@@ -121,7 +121,12 @@ def run_agent(
     model = model or os.getenv("LLM_MODEL", "gemini-3.5-flash")
     client = make_client()
     tools = [to_openai_tool(TOOL_SCHEMAS[n]) for n in tool_names]
-    system = f"{system_prompt}\n\nHost OS: {platform.system()}. Use shell commands that work on that OS."
+    if sandbox.is_docker():
+        env_note = ("Tests and exploit tests run inside a Linux Docker container with no network access "
+                    "(POSIX shell, forward slashes only). Your own run_shell tool, if you have one, runs on the host.")
+    else:
+        env_note = f"Host OS: {platform.system()}. Use shell commands that work on that OS."
+    system = f"{system_prompt}\n\n{env_note}"
     messages = [{"role": "system", "content": system}, {"role": "user", "content": task}]
     trace = Trace(role)
     trace.log("start", role=role, model=model, task=task, tools=tool_names)

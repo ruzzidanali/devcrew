@@ -82,6 +82,8 @@ def _redteam_stage(spec: str, ws: Workspace, trace: Trace) -> tuple[str, str, li
             "Attack the change: write exploit tests in tests/security/, run them, and report.")
     report = _run("red", task, ws)
     code, out = ws.pytest("tests/security")  # ground truth
+    if code == 7:
+        raise RuntimeError("Sandbox unavailable: " + out[:300])
     summary = next((ln for ln in reversed(out.splitlines()) if ln.strip()), "")
     trace.log("redteam", pytest_exit=code, output=out, report=report)
     cases = _attack_count(out)
@@ -171,6 +173,8 @@ def run_crew(request: str | None, ws: Workspace, max_rounds: int = 3,
             qa_report = _run("qa", qa_task, ws)
 
             code, output = ws.pytest()  # ground truth
+            if code == 7:  # sandbox unavailable: nothing ran, so this says nothing about the code
+                raise RuntimeError("Sandbox unavailable: " + output[:300])
             trace.log("round", round=rnd, pytest_exit=code, dev=state["dev_summary"], qa=qa_report, output=output)
             print(f"\n[orchestrator] pytest exit code: {code}")
             if code != 0:

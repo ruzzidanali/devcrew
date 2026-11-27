@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from core import sandbox
+
 # Exploit tests run on the human's REAL machine. This denylist is a stopgap, not a sandbox:
 # the real control is running them in a container (see README, Docker phase).
 UNSAFE_PAYLOAD = re.compile(
@@ -18,6 +20,7 @@ UNSAFE_PAYLOAD = re.compile(
     re.IGNORECASE,
 )
 
+_warned_host = False
 MAX_OUTPUT_CHARS = 8000
 SHELL_TIMEOUT_SECONDS = 60
 
@@ -119,6 +122,19 @@ class Workspace:
         """Run the test suite (or one folder). Used by the run_* tools AND by the orchestrator as ground truth.
         Returns pytest's exit code: 0 pass, 1 failures, 5 nothing collected (also returned for a missing folder)."""
         self.clear_bytecode()
+        if target and not self.resolve(target).exists():
+            return 5, f"no tests found: {target} does not exist"
+        try:  # DEVCREW_SANDBOX=docker: run in a locked-down container and NEVER fall back to the host
+            if sandbox.mode() == "docker":
+                code, out = sandbox.run_pytest(self.root, target, SHELL_TIMEOUT_SECONDS)
+                return code, _truncate_ends(out)
+        except sandbox.SandboxError as e:
+            return 7, f"SANDBOX ERROR (nothing was executed): {e}"
+        global _warned_host
+        if not _warned_host and (self.root / "tests" / "security").is_dir():
+            _warned_host = True
+            print("[sandbox] WARNING: DEVCREW_SANDBOX is off, so exploit tests run on THIS machine "
+                  "(payload denylist only). Set DEVCREW_SANDBOX=docker to run them in a container.")
         cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-rs"]
         warn = ""
         if target is None or target.replace("\\", "/").startswith("tests/security"):

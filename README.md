@@ -40,7 +40,7 @@ These permissions are enforced **in code** (the tool layer refuses the write), n
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt -r target_repo/requirements.txt
-copy .env.example .env          # add a free Gemini key, pick one provider block
+copy .env.example .env          # add a free Gemini key, pick one provider block; add DEVCREW_SANDBOX=docker (recommended)
 python -m pytest target_repo -q # sanity check
 ```
 
@@ -90,6 +90,8 @@ Results (model `gemini-3.5-flash-lite`; raw data in `evals/results/`):
 
 False alarms on clean code: bandit 0/10; red team 2/6 in `heldout-2` and 0/4 (plus 1 escalation) in `h3`. Cost per red-team stage: about 8 to 13 model calls and 25k to 43k input tokens.
 
+All numbers above were produced **before the sandbox existed** (tests ran directly on a Windows host). The container is Linux, so platform-specific behaviour such as backslash path separators does not exist there; sandboxed runs are recorded separately and must not be compared with these.
+
 What the data supports: the scanner and the agent are **complementary**. Bandit flagged the pattern-based classes (SQL injection, command injection, deserialization) and none of the logic-based ones (authorization, open redirect, IDOR); the red team flagged every class it faced and produced validated proofs for the logic bugs.
 
 What it does **not** support: any detection *rate*. The independent units are bug classes, and there are only a handful; repeats measure run-to-run reliability on the same bug. One model, one small app, runs from two different prompt versions (see `docs/failures.md`). A false-alarm rate of 2/6 is compatible with anything from about 4% to 78%.
@@ -107,14 +109,13 @@ The full log is in [`docs/failures.md`](docs/failures.md). The most instructive 
 
 ## Safety and limitations
 
-- **Exploit tests execute on the host machine.** Run DevCrew only against throwaway code, and never with secrets present. The payload denylist is a stopgap, not a sandbox.
+- **Exploit tests can be run in a container.** With `DEVCREW_SANDBOX=docker`, every pytest call (including the AI-written exploit tests) runs in a locked-down Docker container: no network, a read-only view of the repo, a read-only root filesystem, no capabilities, a non-root user, and CPU/memory/process limits. If Docker is unavailable the run stops instead of falling back to the host. `python sandbox/selftest.py` checks these claims on your machine. The default is still `off` (tests run on the host, protected only by a payload denylist), so run DevCrew against throwaway code and never with secrets present. The solo agent's `run_shell` tool still runs on the host.
 - Small target app, one model, small benchmark; see the caveats above.
 - The feature-building loop (Lead, Developer, QA) has been exercised on a handful of tasks, not benchmarked.
 - A red-team turn budget can run out on clean code without a report (3 of 8 runs on one control ended unresolved across benchmark runs with different prompts); it escalates to a human.
 
 ## Roadmap
 
-- **Container sandbox** for test execution (no network, resource limits): the real fix for the host-execution risk.
 - Force a final report on the last agent turn, then re-measure escalations on the same controls.
 - A trace report: per-agent turns, tokens, retries and rounds.
 - More held-out bug classes and more than one model.
