@@ -95,3 +95,16 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Evidence:** in one run the agent wrote a second test file, never ran it, and claimed "all security tests passed"; the orchestrator's own pytest run showed a failure, so ground truth overrode the agent's claim, but the test itself was flawed. In another the agent used all 16 turns with no report and a failing suite on clean code.
 - **Caveat:** the two runs used different prompts and the intervals are very wide (2/6 spans roughly 4% to 78%), so this is a warning, not a trend.
 - **Open question:** how often a red-team exploit test is simply wrong; Dev cannot make an invalid test pass, so a false proof burns rounds until escalation.
+
+## 18. Exploit tests moved from the host to a verified container
+- **Risk:** AI-written exploit tests executed attacker-style payloads directly on my machine (see 14). A denylist was only a stopgap.
+- **Fix:** `DEVCREW_SANDBOX=docker` runs every pytest call in a container with no network, a read-only repo mount (tests work on a throwaway copy), a read-only root filesystem, no capabilities, a non-root user and CPU/memory/process limits. It fails closed: if Docker is unavailable the run stops (exit 7) and never falls back to the host.
+- **Verification:** `sandbox/selftest.py` passed 8/8 on my machine: network blocked, repo read-only, changes confined to a copy, non-root, read-only rootfs, 512 MB cap enforced (OOM kill in under a second), runaway process killed on timeout, no leftover containers.
+- **Not covered:** the solo agent's `run_shell` tool still runs on the host.
+- **Consequence:** the container is Linux, so Windows-specific behaviour (backslash separators) is unreachable inside it; sandboxed results are recorded separately and not compared with host runs.
+
+## 19. Three blind spots in my own benchmark, found in the sandboxed run
+- **Advisory findings scored as misses:** an open-redirect report rated MEDIUM, with green tests, was scored "clear" although the agent had detected it. Added an `advisory` outcome (reported but non-blocking).
+- **Suite-level proof validation:** one unrelated flawed exploit test could void a valid proof (pickle run 2 showed "invalid"). Validation is now per test: a proof is valid if at least one test fails on the vulnerable code and passes on the fixed code.
+- **A bug I introduced:** adding `-rs` to pytest replaced its default `-rfE`, silently removing the "FAILED ..." summary lines. Visible in the calibration-4 output, which lacked "short test summary info". Fixed with `-rfEs`.
+- **Process fix:** results carry a metrics version and the runner refuses to mix definitions, so changing a metric after seeing results is at least visible.
