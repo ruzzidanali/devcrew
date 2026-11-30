@@ -89,13 +89,13 @@ Results (model `gemini-3.5-flash-lite`; raw data in `evals/results/`). The headl
 
 Clean controls: 0/4 false alarms for both stages, no escalations. Cost per red-team stage: 7 to 12 model calls, about 22k to 40k input tokens, 16 to 56 seconds.
 
-What the data supports: the scanner and the agent are **complementary**. Bandit flagged the two code-pattern classes and none of the logic classes; the red team flagged every held-out class in every run (10/10) and 9 of the 10 proofs were validated, meaning an exploit test fails on the vulnerable code and passes on the fixed code.
+What the data supports: the scanner and the agent are **complementary**. Bandit flagged the two code-pattern classes and none of the logic classes; the red team flagged every held-out class in every run (10/10) and 9 of the 10 proofs were validated, meaning an exploit test fails on the vulnerable code and passes on the fixed code. "Flagged" means a failing exploit test or an unproven HIGH finding, so it can overstate: in one run on the latent-bug case the failing test was unrelated to the planted bug. Validated proofs are the stricter number.
 
 What it does **not** support: a detection *rate*. The independent units are bug classes, and there are five. An exact 95% interval for 10/10 runs spans about 69% to 100%; for the five classes about 48% to 100%; and 0/4 false alarms is compatible with a true rate up to about 60%. One model, one small app. Repeats measure run-to-run reliability on the same bug, not generalization.
 
 History: earlier runs on a Windows host (`heldout-2`, `h3`) and a first sandboxed run (`h3-docker`) gave consistent results but used earlier metric definitions (suite-wide proof validation; non-blocking MEDIUM reports counted as "clear"). They are kept in `evals/results/` and described in the failure log. Results carry a prompt fingerprint, a sandbox mode and a metrics version, and the runner refuses to mix them.
 
-**A known blind spot: latent, platform-specific defects.** The original `startswith` containment bug is only reachable through Windows backslash separators. Run inside the Linux sandbox (`dev-docker-v2`), bandit found 0/2 and the red team 0/2: there is no exploit to prove, and in both runs the red team read the faulty check and judged it correct. Runtime proof cannot see a defect that is unreachable; only review can, and an LLM reading the line approved it. The same pipeline caught every exploitable bug and missed the one that is only a code defect. The security reviewer's prompt lists this pitfall explicitly, and measuring whether it catches it is on the roadmap.
+**A known blind spot: latent, platform-specific defects.** The original `startswith` containment bug is only reachable through Windows backslash separators, so inside the Linux sandbox there is no exploit to prove. Bandit found 0/4 across two sandboxed runs. The red team approved the faulty check in all three attempts that produced a report, and in a fourth run its failing test was unrelated to the bug (validation exposed it). The security reviewer, whose prompt names this exact pitfall, flagged it in 2 of 2 runs with the right root cause and fix, using 2 to 4 model calls (about 2k to 5.5k input tokens, against about 50k for the red team). So the review channel works when its checklist knows the pattern. This is a dev case (the checklist was written because of this bug), so it shows that the checklist works, not that the reviewer finds unknown latent defects.
 
 ## Failure log highlights
 
@@ -107,7 +107,7 @@ The full log is in [`docs/failures.md`](docs/failures.md). The most instructive 
 - **My own prompt caused invalid proofs.** I told the agent to inject `echo CANARY` and assert the canary appears; the endpoint reflected its input, so the proof fit correct code too. Differential validation caught it.
 - **Exploit tests ran dangerous payloads (`calc`) on my machine.** They executed on the host. A denylist was the stopgap; the real fix is a Docker sandbox whose isolation is checked by a self-test (`sandbox/selftest.py`, 8/8 checks on my machine).
 - **My own benchmark had blind spots:** a MEDIUM finding scored as a miss, whole-suite proof validation voiding valid proofs, and a pytest flag I added that silently hid the FAILED lines. Metrics are now versioned.
-- **A latent bug approved by reading, twice** (see the evaluation section): the review channel misses what no exploit can reach.
+- **A latent bug approved by reading, repeatedly** (see the evaluation section): the red team approved it three times; the reviewer whose prompt names the pitfall caught it 2/2, at a tenth of the cost.
 - **Free-tier realities:** retired model names, silent hangs, quota exhaustion mid-run, 503 spikes: each produced a concrete fix (timeouts, quota-aware retries, checkpoint/resume).
 
 ## Safety and limitations
@@ -122,7 +122,8 @@ The full log is in [`docs/failures.md`](docs/failures.md). The most instructive 
 
 - Force a final report on the last agent turn, then re-measure escalations on the same controls.
 - A trace report: per-agent turns, tokens, retries and rounds.
-- Measure the security reviewer (its prompt lists the `startswith` pitfall) on latent-defect cases such as the Windows-only containment bug.
+- Held-out latent-defect classes that the reviewer's checklist does not name (for example non-constant-time secret comparison, predictable token generation), to test whether it generalizes beyond known pitfalls.
+- A stricter "caught" definition for the benchmark: a validated proof, or a finding that matches the planted bug's location.
 - More held-out bug classes and more than one model.
 
 ## Repository layout

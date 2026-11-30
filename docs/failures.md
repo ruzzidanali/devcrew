@@ -115,3 +115,9 @@ or the system misbehaves; this is the most valuable part of the project.
 - **I predicted wrong:** I expected the findings channel to surface it by reading. It did not.
 - **Lesson:** runtime proof cannot see latent or platform-specific defects, and an LLM that reads the faulty line can approve it. The pipeline that flagged 10/10 exploitable held-out runs missed the one bug that is only a code defect.
 - **Next:** measure the security reviewer, whose prompt lists this pitfall, on the case. That is not a blind test, so a catch only shows the checklist works.
+
+## 21. The reviewer with a checklist beat the red team on the latent bug, and exposed a metric weakness
+- **Result** (`sec-startswith-docker`, 2 sandboxed runs): bandit 0/2; security reviewer 2/2 (HIGH, correct root cause and fix, 2 to 4 calls, about 2k to 5.5k input tokens); red team "1/2", but the one is spurious: that run hit the 16-turn budget after 26 cases with no report, and its failing test also fails on the fixed code (invalid). In the other run the red team approved the faulty check again.
+- **Lesson 1:** reading-based review tracks explicit prompt knowledge. The reviewer's prompt names the pitfall; the red team's does not. The cheap reviewer (about a tenth of the cost) caught what the expensive red team missed three times out of three.
+- **Caveat:** this is a dev case. The checklist was written because of this bug, so the result shows the checklist works, not that the reviewer generalizes to unnamed latent defects.
+- **Lesson 2 (metric):** "proven" counts any failing exploit test. On a planted case, a proof that also fails on the fixed code says nothing about the bug, yet it inflates the headline. The table shows validated and invalid beside it, but a stricter "caught" (a validated proof, or a finding matching the planted location) is needed in a future metric version.
