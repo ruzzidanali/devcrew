@@ -77,33 +77,25 @@ Method:
 - **Prompt fingerprints.** Every result records a hash of the prompts under test, and the runner refuses to mix prompt versions in one run.
 - **Cost.** Calls, tokens, retries and seconds per stage.
 
-Results (model `gemini-3.5-flash-lite`; raw data in `evals/results/`):
+Results (model `gemini-3.5-flash-lite`; raw data in `evals/results/`). The headline run is `h4-docker`: sandboxed (Linux container), current prompts, current metric definitions (v2), five held-out bug classes with two runs each, plus clean controls.
 
-| Class | Run | Bandit (free) | Red team flagged | Red proofs validated |
+| Class | Kind (my labelling) | Bandit (free) | Red team flagged | Proofs validated |
 |---|---|---|---|---|
-| SQL injection | heldout-2 | 3/3 | 3/3 | 3/3 |
-| Broken auth (empty token) | heldout-2 | 0/3 | 3/3 | 3/3 |
-| Open redirect | h3 | 0/2 | 2/2 | 2/2 |
-| IDOR | h3 | 0/2 | 2/2 | 2/2 |
-| Insecure deserialization (pickle) | h3 | 2/2 | 2/2 | 1/2 |
-| OS command injection (dev) | h3 | 2/2 | 2/2 | 1/2 |
+| SQL injection | code pattern | 2/2 | 2/2 | 2/2 |
+| Insecure deserialization (pickle) | code pattern | 2/2 | 2/2 | 2/2 |
+| Broken auth (empty token) | logic | 0/2 | 2/2 | 2/2 |
+| IDOR (reading another user's note) | logic | 0/2 | 2/2 | 2/2 |
+| Open redirect | logic | 0/2 | 2/2 | 1/2 |
 
-False alarms on clean code: bandit 0/10; red team 2/6 in `heldout-2` and 0/4 (plus 1 escalation) in `h3`. Cost per red-team stage: about 8 to 13 model calls and 25k to 43k input tokens.
+Clean controls: 0/4 false alarms for both stages, no escalations. Cost per red-team stage: 7 to 12 model calls, about 22k to 40k input tokens, 16 to 56 seconds.
 
-All numbers above were produced **before the sandbox existed** (tests ran directly on a Windows host). The container is Linux, so platform-specific behaviour such as backslash path separators does not exist there. The same cases were re-run inside the sandbox with the same model and prompts (run `h3-docker`):
+What the data supports: the scanner and the agent are **complementary**. Bandit flagged the two code-pattern classes and none of the logic classes; the red team flagged every held-out class in every run (10/10) and 9 of the 10 proofs were validated, meaning an exploit test fails on the vulnerable code and passes on the fixed code.
 
-| Class | Bandit (free) | Red team flagged | Red proofs validated |
-|---|---|---|---|
-| Open redirect | 0/2 | 1/2 (the other run reported it only as a non-blocking MEDIUM) | 1/2 |
-| IDOR | 0/2 | 2/2 | 2/2 |
-| Insecure deserialization (pickle) | 2/2 | 2/2 | 0/2 (one invalid, one flagged without a failing test) |
-| OS command injection (dev) | 2/2 | 2/2 | 2/2 |
+What it does **not** support: a detection *rate*. The independent units are bug classes, and there are five. An exact 95% interval for 10/10 runs spans about 69% to 100%; for the five classes about 48% to 100%; and 0/4 false alarms is compatible with a true rate up to about 60%. One model, one small app. Repeats measure run-to-run reliability on the same bug, not generalization.
 
-Clean controls under the sandbox: 0/4 false alarms for both stages, no escalations. The difference from the host run (5/6 versus 6/6 flagged) is well inside noise at this sample size, so the honest reading is that moving to the container did not break the pipeline, not that it changed accuracy. These two runs used the first metric definitions: validation was suite-wide (one unrelated flawed test could void a valid proof) and a non-blocking MEDIUM report counted as "clear". Both are fixed for future runs, which record a metrics version and refuse to mix definitions.
+History: earlier runs on a Windows host (`heldout-2`, `h3`) and a first sandboxed run (`h3-docker`) gave consistent results but used earlier metric definitions (suite-wide proof validation; non-blocking MEDIUM reports counted as "clear"). They are kept in `evals/results/` and described in the failure log. Results carry a prompt fingerprint, a sandbox mode and a metrics version, and the runner refuses to mix them.
 
-What the data supports: the scanner and the agent are **complementary**. Bandit flagged the pattern-based classes (SQL injection, command injection, deserialization) and none of the logic-based ones (authorization, open redirect, IDOR); the red team flagged every class it faced and produced validated proofs for the logic bugs.
-
-What it does **not** support: any detection *rate*. The independent units are bug classes, and there are only a handful; repeats measure run-to-run reliability on the same bug. One model, one small app, runs from two different prompt versions (see `docs/failures.md`). A false-alarm rate of 2/6 is compatible with anything from about 4% to 78%.
+**A known blind spot: latent, platform-specific defects.** The original `startswith` containment bug is only reachable through Windows backslash separators. Run inside the Linux sandbox (`dev-docker-v2`), bandit found 0/2 and the red team 0/2: there is no exploit to prove, and in both runs the red team read the faulty check and judged it correct. Runtime proof cannot see a defect that is unreachable; only review can, and an LLM reading the line approved it. The same pipeline caught every exploitable bug and missed the one that is only a code defect. The security reviewer's prompt lists this pitfall explicitly, and measuring whether it catches it is on the roadmap.
 
 ## Failure log highlights
 
@@ -113,20 +105,24 @@ The full log is in [`docs/failures.md`](docs/failures.md). The most instructive 
 - **The red team weakened its own test** to get a green run, which led to mechanical lints.
 - **The red team found a bug but could not prove it, and the verdict was PASS.** Evidence-only verdicts silence an agent that is right; fixed with the second channel.
 - **My own prompt caused invalid proofs.** I told the agent to inject `echo CANARY` and assert the canary appears; the endpoint reflected its input, so the proof fit correct code too. Differential validation caught it.
-- **Exploit tests ran dangerous payloads (`calc`) on my machine.** The tests execute on the host. A denylist now refuses such payloads, but it is a stopgap.
+- **Exploit tests ran dangerous payloads (`calc`) on my machine.** They executed on the host. A denylist was the stopgap; the real fix is a Docker sandbox whose isolation is checked by a self-test (`sandbox/selftest.py`, 8/8 checks on my machine).
+- **My own benchmark had blind spots:** a MEDIUM finding scored as a miss, whole-suite proof validation voiding valid proofs, and a pytest flag I added that silently hid the FAILED lines. Metrics are now versioned.
+- **A latent bug approved by reading, twice** (see the evaluation section): the review channel misses what no exploit can reach.
 - **Free-tier realities:** retired model names, silent hangs, quota exhaustion mid-run, 503 spikes: each produced a concrete fix (timeouts, quota-aware retries, checkpoint/resume).
 
 ## Safety and limitations
 
 - **Exploit tests can be run in a container.** With `DEVCREW_SANDBOX=docker`, every pytest call (including the AI-written exploit tests) runs in a locked-down Docker container: no network, a read-only view of the repo, a read-only root filesystem, no capabilities, a non-root user, and CPU/memory/process limits. If Docker is unavailable the run stops instead of falling back to the host. `python sandbox/selftest.py` checks these claims on your machine. The default is still `off` (tests run on the host, protected only by a payload denylist), so run DevCrew against throwaway code and never with secrets present. The solo agent's `run_shell` tool still runs on the host.
 - Small target app, one model, small benchmark; see the caveats above.
+- Latent or platform-specific defects (code that is wrong but unreachable in the test environment) are a blind spot for the exploit-test channel, and the LLM review channel has missed them too.
 - The feature-building loop (Lead, Developer, QA) has been exercised on a handful of tasks, not benchmarked.
-- A red-team turn budget can run out on clean code without a report (3 of 8 runs on one control ended unresolved across benchmark runs with different prompts); it escalates to a human.
+- A red-team turn budget could run out on clean code without a report (3 of 8 runs of one control in the earlier host-based benchmarks, escalated to a human); it did not happen in the 8 control runs in the two sandboxed runs.
 
 ## Roadmap
 
 - Force a final report on the last agent turn, then re-measure escalations on the same controls.
 - A trace report: per-agent turns, tokens, retries and rounds.
+- Measure the security reviewer (its prompt lists the `startswith` pitfall) on latent-defect cases such as the Windows-only containment bug.
 - More held-out bug classes and more than one model.
 
 ## Repository layout

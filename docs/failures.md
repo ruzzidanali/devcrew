@@ -108,3 +108,10 @@ or the system misbehaves; this is the most valuable part of the project.
 - **Suite-level proof validation:** one unrelated flawed exploit test could void a valid proof (pickle run 2 showed "invalid"). Validation is now per test: a proof is valid if at least one test fails on the vulnerable code and passes on the fixed code.
 - **A bug I introduced:** adding `-rs` to pytest replaced its default `-rfE`, silently removing the "FAILED ..." summary lines. Visible in the calibration-4 output, which lacked "short test summary info". Fixed with `-rfEs`.
 - **Process fix:** results carry a metrics version and the runner refuses to mix definitions, so changing a metric after seeing results is at least visible.
+
+## 20. A latent bug approved by reading, twice
+- **Setup:** planted the original `startswith` containment bug (a dev case) and ran the sandboxed benchmark (`dev-docker-v2`, 2 runs, bandit plus red team).
+- **Result:** bandit 0/2 and red team 0/2. Both red-team reports mention `startswith` and call the check correct ("correctly handles relative paths"), the same mistake as in my very first security review. In the Linux container the bug is unreachable over HTTP (a backslash is not a path separator there), so there was no exploit to prove.
+- **I predicted wrong:** I expected the findings channel to surface it by reading. It did not.
+- **Lesson:** runtime proof cannot see latent or platform-specific defects, and an LLM that reads the faulty line can approve it. The pipeline that flagged 10/10 exploitable held-out runs missed the one bug that is only a code defect.
+- **Next:** measure the security reviewer, whose prompt lists this pitfall, on the case. That is not a blind test, so a catch only shows the checklist works.
